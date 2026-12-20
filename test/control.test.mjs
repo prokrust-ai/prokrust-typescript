@@ -1,104 +1,10 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { once } from "node:events";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:https";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { after, before, test } from "node:test";
-import tls from "node:tls";
+import { test } from "node:test";
+import { dir, mock } from "./https.mjs";
 
 import { Client, Code, ConnectError, RunError } from "@prokrust-ai/sdk";
-
-const dir = mkdtempSync(join(tmpdir(), "prokrust-node-"));
-const originalRoots = tls.getCACertificates();
-let identity;
-
-before(() => {
-  const key = join(dir, "key.pem");
-  const cert = execFileSync(
-    "openssl",
-    [
-      "req",
-      "-x509",
-      "-newkey",
-      "ec",
-      "-pkeyopt",
-      "ec_paramgen_curve:prime256v1",
-      "-nodes",
-      "-keyout",
-      key,
-      "-days",
-      "1",
-      "-subj",
-      "/CN=127.0.0.1",
-      "-addext",
-      "subjectAltName=IP:127.0.0.1",
-    ],
-    { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
-  );
-  tls.setDefaultCACertificates([cert]);
-  identity = { cert, key: readFileSync(key) };
-});
-
-after(() => {
-  tls.setDefaultCACertificates(originalRoots);
-  rmSync(dir, { recursive: true, force: true });
-});
-
-async function mock(t, replies, credentials = { ksaToken: () => "fake-ksa" }) {
-  const calls = [];
-  const server = createServer(identity, async (req, res) => {
-    let data = "";
-    req.setEncoding("utf8");
-    for await (const chunk of req) data += chunk;
-    const reply = replies[calls.length];
-    calls.push({
-      url: req.url,
-      method: req.method,
-      headers: req.headers,
-      body: data,
-    });
-    if (reply === null) return; // Deliberately stall until the caller aborts.
-    const [status, body] = reply ?? [
-      500,
-      { code: "internal", message: "Unexpected RPC" },
-    ];
-    res.writeHead(status, {
-      "Content-Type": "application/json",
-      "Set-Cookie": "ignored=true",
-      ...(status === 302 ? { Location: "/auth/login" } : {}),
-    });
-    res.end(JSON.stringify(body));
-  });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  t.after(() => {
-    server.close();
-    server.closeAllConnections();
-    assert.equal(calls.length, replies.length, "unexpected RPC count");
-  });
-  const options = {
-    origin: "https://127.0.0.1:" + server.address().port,
-    namespace: "lab",
-    timeoutMs: 3000,
-    ...credentials,
-  };
-  const client = new Client(options);
-  const check = (i, method, token = "fake-ksa") => {
-    const request = calls[i];
-    assert.equal(request.url, "/prokrust.api.v1alpha1." + method);
-    assert.equal(request.method, "POST");
-    assert.equal(request.headers["connect-protocol-version"], "1");
-    assert.equal(request.headers["content-type"], "application/json");
-    assert.equal(request.headers.authorization, "Bearer " + token);
-    assert.equal(request.headers.cookie, undefined);
-    const body = JSON.parse(request.body);
-    assert.equal(body.namespace, "lab");
-    return body;
-  };
-  return { client, options, calls, check };
-}
 
 const run = { namespace: "lab", name: "event-model", uid: "u1" };
 const scores = { namespace: "lab", name: "event-scores", uid: "u2" };
