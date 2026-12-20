@@ -26,6 +26,70 @@ for await (const table of client.tables.list({ pageSize: 25 })) {
 
 The client reads the current KSA token on every request. Alternatively pass a `ksaToken` function that returns a raw KSA token or a promise for one. Keep this client on the server. It has no browser login, SSO or session cookie support.
 
+## Create a connection and prepare inputs
+
+These helpers are available from this checkout. Published `0.1.0-rc.2` predates
+input authoring. The SDK pins [control-proto v0.6.0](https://github.com/prokrust-ai/control-proto/releases/tag/v0.6.0).
+
+Reuse the client above with a KSA allowed to list providers and create
+connections. Choose an enabled provider and one of its registered types.
+For Synthetic, use a new name in your workspace.
+
+```js
+const { providers } = await client.listConnectorProviders();
+const provider = providers.find(p => p.enabled && p.id === "prokrust.ai/synthetic");
+const form = provider?.connections.find(c => c.type?.kind === "SyntheticConnection");
+if (!form?.type) throw new Error("Synthetic is unavailable");
+const type = form.type;
+const connection = await client.connections.create(type, "fixture", {
+  seed: 42, partitions: 2, rowsPerPartition: 64,
+});
+console.log(connection.name, connection.uid);
+```
+
+For other providers, use their advertised `type`, connection `schemaJson`
+and default selector. Pass a JSON object or raw UTF-8 JSON bytes for the
+connection spec and selector config. Raw bytes preserve exact large integers.
+Use the provider's supported secret references for credentials.
+
+Use `connections.get(type, name)` or iterate `connections.list(type, { pageSize: 12 })`.
+After the runtime and storage grants are ready, check capabilities before discovery.
+Each request pins the returned connection UID. Discovery returns the connector
+ProtoJSON as `responseJson` bytes. To continue a browse, pass the returned
+`nextPageToken` bytes as `pageToken` with the same parent and page size. Each returned `entry.selector` can be
+passed directly to `inspect` or used as the parent for child browsing when supported.
+
+```js
+if (provider.capabilities.includes("probe")) {
+  const probe = await client.connections.probe(type, connection);
+  const { usable } = JSON.parse(new TextDecoder().decode(probe.responseJson));
+  if (!usable) throw new Error("Connection is unavailable");
+}
+if (provider.capabilities.includes("browse")) {
+  const page = await client.connections.browse(type, connection, { pageSize: 10 });
+  console.log(page.entries.map(entry => entry.displayName));
+}
+const selector = provider.selectors.find(s => s.defaultForNew);
+if (provider.capabilities.includes("inspect") && selector?.schemaVersion === "v1") {
+  await client.connections.inspect(type, connection, {
+    schemaVersion: selector.schemaVersion, config: { dataset: "events" },
+  });
+}
+```
+
+For the full workflow, run [the Synthetic example](examples/prepare.mjs)
+**instead of** the creation snippet in a fresh workspace. Run `npm ci`,
+`npm run build` and `node examples/prepare.mjs` from this checkout. Set
+the three environment variables above. The KSA needs provider discovery,
+create and read access for the [example resources](examples/synthetic.json)
+and permission to preview preparation. The operator may need to grant
+storage access to the new connection.
+
+The example creates a connection, two tables, a graph and a prediction query.
+It previews and then starts snapshot preparation, which consumes cluster
+resources. The 30-minute timeout stops local polling. Resources remain in
+the workspace. Check recorded identities before retrying a failed creation.
+
 ## Train and preview
 
 Prepare the TrainingRun and PredictionRun spec objects as JSON. Use an existing query and snapshot preparation. The prediction spec must refer to the training run created here. Pick unused run names.

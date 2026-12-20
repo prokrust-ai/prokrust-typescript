@@ -6,7 +6,9 @@ import {
   type Interceptor,
 } from "@connectrpc/connect";
 import { createConnectTransport } from "@connectrpc/connect-node";
-import type { JsonObject, JsonValue } from "@bufbuild/protobuf";
+import type { JsonObject } from "@bufbuild/protobuf";
+import { connections } from "./connections.js";
+import { validateSpec, required } from "./spec.js";
 import {
   CatalogService,
   PredictionService,
@@ -19,6 +21,12 @@ import {
 
 export { Code, ConnectError } from "@connectrpc/connect";
 export type { Resource, ArtifactFile };
+export type {
+  ConnectionType,
+  Selector,
+  BrowseOptions,
+  SourceEntry,
+} from "./connections.js";
 
 export type Options = {
   origin: string;
@@ -31,7 +39,8 @@ export type Options = {
 
 export type RequestOptions = Pick<CallOptions, "signal" | "timeoutMs">;
 export type WaitOptions = RequestOptions & { intervalMs?: number };
-export type Run = Pick<Resource, "namespace" | "name" | "uid">;
+export type ResourceIdentity = Pick<Resource, "namespace" | "name" | "uid">;
+export type Run = ResourceIdentity;
 export type PublishedFile = { manifestDigest: string; file: ArtifactFile };
 
 export class RunError extends Error {
@@ -50,23 +59,6 @@ function positive(value: number) {
       "Duration must be a positive 32-bit integer in milliseconds",
     );
   return value;
-}
-
-function validate(value: JsonValue): void {
-  if (
-    typeof value === "number" &&
-    (!Number.isFinite(value) ||
-      (Number.isInteger(value) && !Number.isSafeInteger(value)))
-  )
-    throw new RangeError("Spec contains a non-finite or unsafe number");
-  if (value !== null && typeof value === "object") {
-    for (const item of Object.values(value)) validate(item);
-  } else if (
-    value !== null &&
-    !["string", "number", "boolean"].includes(typeof value)
-  ) {
-    throw new TypeError("Spec must contain JSON values");
-  }
 }
 
 function authorization(options: Options): Interceptor {
@@ -115,7 +107,12 @@ function pager(namespace: string, list: List) {
 
 /** A namespace-scoped Node.js client. Every RPC reads the current KSA token. */
 export class Client {
+  readonly connections;
   readonly tables;
+  readonly graphs;
+  readonly createPredictionQuery;
+  readonly previewSnapshotPreparation;
+  readonly createSnapshotPreparation;
   readonly training;
   readonly predictions;
   readonly getNamespaceSetup;
@@ -154,15 +151,21 @@ export class Client {
       return { namespace, name: run.name, uid: run.uid };
     };
     const create =
-      (submit: typeof training.createTrainingRun) =>
+      (submit: typeof training.createTrainingRun, preview = false) =>
       async (name: string, spec: JsonObject, opts?: RequestOptions) => {
-        if (!spec || Array.isArray(spec) || typeof spec !== "object")
-          throw new TypeError("Spec must be a JSON object");
-        validate(spec);
-        const run = await submit({ namespace, name, spec }, opts);
-        if (!run.uid || run.namespace !== namespace || run.name !== name)
-          throw new RunError("Unexpected run identity", run);
-        return run;
+        required(name, "Resource name");
+        const resource = await submit(
+          { namespace, name, spec: validateSpec(spec) },
+          opts,
+        );
+        // Advisory previews have no persisted Kubernetes identity yet.
+        if (
+          (!preview && !resource.uid.trim()) ||
+          resource.namespace !== namespace ||
+          resource.name !== name
+        )
+          throw new RunError("Unexpected resource identity", resource);
+        return resource;
       };
     const waiter =
       (get: typeof training.getTrainingRun) =>
@@ -211,7 +214,29 @@ export class Client {
       catalog.getPredictionQuery({ namespace, name }, opts);
     this.getSnapshotPreparation = (name: string, opts?: RequestOptions) =>
       catalog.getSnapshotPreparation({ namespace, name }, opts);
+    this.connections = connections(namespace, providers);
+    this.graphs = {
+      create: create(catalog.createGraph),
+      get: async (name: string, opts?: RequestOptions) => {
+        required(name, "Graph name");
+        const graph = await catalog.getGraph({ namespace, name }, opts);
+        if (
+          !graph.uid.trim() ||
+          graph.namespace !== namespace ||
+          graph.name !== name
+        )
+          throw new RunError("Unexpected graph identity", graph);
+        return graph;
+      },
+    };
+    this.createPredictionQuery = create(catalog.createPredictionQuery);
+    this.previewSnapshotPreparation = create(
+      catalog.previewSnapshotPreparation,
+      true,
+    );
+    this.createSnapshotPreparation = create(catalog.createSnapshotPreparation);
     this.tables = {
+      create: create(catalog.createTable),
       get: (name: string, opts?: RequestOptions) =>
         catalog.getTable({ namespace, name }, opts),
       list: pager(namespace, catalog.listTables),
