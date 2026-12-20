@@ -62,7 +62,7 @@ function inspect(version, archive) {
   );
 }
 
-async function lookup(version, channel, integrity) {
+async function lookup(version, channel, integrity, verifying = false) {
   assert.match(integrity, /^sha512-[A-Za-z0-9+/]{86}==$/);
   const response = await fetch(
     "https://registry.npmjs.org/@prokrust-ai%2Fsdk",
@@ -71,6 +71,7 @@ async function lookup(version, channel, integrity) {
       redirect: "error",
     },
   );
+  if (verifying && response.status === 404) return "missing";
   assert.notEqual(
     response.status,
     404,
@@ -97,8 +98,7 @@ async function lookup(version, channel, integrity) {
       version,
       "Review existing channel before recovery",
     );
-    console.log("present");
-    return;
+    return "present";
   }
   // Explicit npm --tag can otherwise move a channel backwards on a late rerun.
   for (const current of new Set([tags[channel], tags.latest].filter(Boolean))) {
@@ -110,7 +110,23 @@ async function lookup(version, channel, integrity) {
       "Refusing a stale release",
     );
   }
-  console.log("missing");
+  return "missing";
+}
+
+// npm may accept a tarball before its package metadata becomes public.
+// Only the credential-free verifier polls. Registry conflicts still throw.
+async function verify(version, channel, integrity) {
+  const deadline = Date.now() + 15 * 60_000;
+  while ((await lookup(version, channel, integrity, true)) === "missing") {
+    const remaining = deadline - Date.now();
+    assert.ok(
+      remaining > 0,
+      "npm version still missing after 15 minutes. Retry verification only.",
+    );
+    await new Promise((resolve) =>
+      setTimeout(resolve, Math.min(20_000, remaining)),
+    );
+  }
 }
 
 const [operation, tag, arg] = process.argv.slice(2);
@@ -126,8 +142,11 @@ switch (operation) {
     inspect(version, arg);
     break;
   case "lookup":
-    await lookup(version, channel, arg);
+    console.log(await lookup(version, channel, arg));
+    break;
+  case "verify":
+    await verify(version, channel, arg);
     break;
   default:
-    throw new Error("Expected prepare, inspect or lookup");
+    throw new Error("Expected prepare, inspect, lookup or verify");
 }

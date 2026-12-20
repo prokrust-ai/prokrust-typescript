@@ -121,7 +121,7 @@ jobs:
       !cancelled() && needs.package.result == 'success' &&
       (needs.npm.result == 'success' || needs.package.outputs.state == 'present')
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 25
     env:
       VERSION: ${{ needs.package.outputs.version }}
       INTEGRITY: ${{ needs.package.outputs.integrity }}
@@ -136,11 +136,6 @@ jobs:
           package-manager-cache: false
       - name: Verify the published integrity, channel and consumer
         run: |
-          for attempt in {1..12}; do
-            state=$(node scripts/release.mjs lookup "$GITHUB_REF_NAME" "$INTEGRITY")
-            if [[ "$state" == present ]]; then break; fi
-            sleep 5
-          done
-          test "$state" = present
+          node scripts/release.mjs verify "$GITHUB_REF_NAME" "$INTEGRITY"
           npm ci --ignore-scripts
           bash scripts/consumer.sh "@prokrust-ai/sdk@$VERSION"

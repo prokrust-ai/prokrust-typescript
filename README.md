@@ -84,16 +84,23 @@ npm publish "./$file" --ignore-scripts --access public --tag next
 
 Use `next` for a release candidate. For a first stable release, use the
 matching stable tarball and `--tag latest`. Verify the channels with
-`npm view @prokrust-ai/sdk dist-tags`. Never assign `latest` to a candidate.
+`npm view @prokrust-ai/sdk dist-tags`. On the first publication npm also
+assigned `latest` to the candidate despite `--tag next`. If that happens,
+have the package owner remove the unintended `latest` tag and verify
+`next` before retrying. The workflow rejects a candidate on `latest`
+and never changes existing tags during verification.
 
 In the npm package settings, add a [trusted GitHub Actions publisher](https://docs.npmjs.com/trusted-publishers/)
 for `prokrust-ai/prokrust-typescript`, workflow `publish.yml`, protected
 environment `npm`. Subsequent runs publish the tested tarball using GitHub
 OIDC and provenance on a GitHub-hosted runner. No npm token is needed.
-An independent job checks the exact integrity and channel, installs the
-registry package and tests JavaScript and strict TypeScript imports.
+An independent job waits up to 15 minutes for npm to list the version,
+checks its integrity and channel, then tests JavaScript and strict TypeScript
+imports. A checksum or channel conflict fails immediately. If publication
+succeeded but visibility timed out, rerun only the failed verification job.
 
-After bootstrap or an uncertain result, rerun **all jobs** for the original
-tag. Matching bytes and channel skip upload. Stop on an unexpected checksum,
+After a manual first upload, wait for npm to show the version on the
+expected channel before rerunning **all jobs** for the original tag.
+Matching bytes and channel skip upload. Stop on an unexpected checksum,
 a newer release on the channel or an incorrect dist-tag. Review the registry
 before any corrective action. Never overwrite a version or move a Git tag.
