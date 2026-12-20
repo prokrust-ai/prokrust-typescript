@@ -1,0 +1,43 @@
+name: Verify npm release
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published GitHub release tag (vX.Y.Z or vX.Y.Z-rc.N)
+        required: true
+        type: string
+      integrity:
+        description: Original package job integrity (sha512-...)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    if: github.repository == 'prokrust-ai/prokrust-typescript' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      TAG: ${{ inputs.tag }}
+      INTEGRITY: ${{ inputs.integrity }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.24.0'
+          package-manager-cache: false
+      - name: Verify npm metadata, tarball bytes and public GitHub release
+        run: |
+          set -euo pipefail
+          node scripts/release.mjs verify "$TAG" "$INTEGRITY"
+          curl -fsS "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/tags/$TAG" |
+            jq -e --arg tag "$TAG" '
+              .tag_name == $tag and .draft == false and .prerelease == ($tag | contains("-rc."))'
+      - name: Test a fresh installation by exact version
+        run: |
+          npm ci --ignore-scripts
+          bash scripts/consumer.sh "@prokrust-ai/sdk@${TAG#v}"

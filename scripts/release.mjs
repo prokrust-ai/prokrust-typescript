@@ -4,6 +4,11 @@ import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 
 const name = "@prokrust-ai/sdk";
+// npm assigned latest on the first upload. Pin the original package job's
+// tarball (https://github.com/prokrust-ai/prokrust-typescript/actions/runs/50579125913).
+const firstCandidate = "0.1.0-rc.1";
+const firstIntegrity =
+  "sha512-jMxibJnctxpxpUwoVwH9l6Ttd7UEgWgx0zFgfjWyrEavuY/0BVAuOx/UEC6/l5KGp9SU3DfNjeZxxs6hx4dG5g==";
 const number = "(0|[1-9][0-9]{0,8})";
 const tagPattern = new RegExp(
   `^v${number}\\.${number}\\.${number}(?:-rc\\.([1-9][0-9]{0,8}))?$`,
@@ -25,6 +30,10 @@ function prepare(version) {
   pkg.version = lock.version = lock.packages[""].version = version;
   writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");
   writeFileSync("package-lock.json", JSON.stringify(lock, null, 2) + "\n");
+}
+
+function checksum(bytes) {
+  return "sha512-" + createHash("sha512").update(bytes).digest("base64");
 }
 
 function inspect(version, archive) {
@@ -56,14 +65,40 @@ function inspect(version, archive) {
   assert.equal(pkg.version, version);
   assert.deepEqual(pkg.publishConfig, { access: "public" });
   assert.equal(pkg.repository, "github:prokrust-ai/prokrust-typescript");
-  console.log(
-    "sha512-" +
-      createHash("sha512").update(readFileSync(archive)).digest("base64"),
+  console.log(checksum(readFileSync(archive)));
+}
+
+function checkLatest(metadata) {
+  const latest = metadata["dist-tags"].latest;
+  if (!latest) return;
+  if (latest === firstCandidate) {
+    assert.equal(
+      metadata.versions[firstCandidate]?.dist?.integrity,
+      firstIntegrity,
+      "Missing or altered initial candidate on latest",
+    );
+    // Check both live versions and publication history. npm's 0.0.0-stage
+    // placeholder is not a stable release.
+    const history = [
+      ...Object.keys(metadata.versions),
+      ...Object.keys(metadata.time ?? {}),
+    ];
+    assert.ok(
+      !history.some((key) => /^\d+\.\d+\.\d+$/.test(key)),
+      "latest points to a candidate after a stable release",
+    );
+    return;
+  }
+  assert.equal(
+    parse("v" + latest)[3],
+    Infinity,
+    "latest points to a candidate",
   );
 }
 
 async function lookup(version, channel, integrity, verifying = false) {
   assert.match(integrity, /^sha512-[A-Za-z0-9+/]{86}==$/);
+  if (version === firstCandidate) assert.equal(integrity, firstIntegrity);
   const response = await fetch(
     "https://registry.npmjs.org/@prokrust-ai%2Fsdk",
     {
@@ -80,13 +115,8 @@ async function lookup(version, channel, integrity, verifying = false) {
   assert.equal(response.status, 200);
   const metadata = await response.json();
   assert.equal(metadata.name, name);
+  checkLatest(metadata);
   const tags = metadata["dist-tags"];
-  if (tags.latest)
-    assert.equal(
-      parse("v" + tags.latest)[3],
-      Infinity,
-      "latest points to a candidate",
-    );
   if (metadata.versions[version]) {
     assert.equal(
       metadata.versions[version].dist.integrity,
@@ -98,6 +128,21 @@ async function lookup(version, channel, integrity, verifying = false) {
       version,
       "Review existing channel before recovery",
     );
+    if (verifying) {
+      const url = `https://registry.npmjs.org/${name}/-/sdk-${version}.tgz`;
+      assert.equal(metadata.versions[version].dist.tarball, url);
+      const archive = await fetch(url, {
+        signal: AbortSignal.timeout(30000),
+        redirect: "error",
+      });
+      if (archive.status === 404) return "missing";
+      assert.equal(archive.status, 200);
+      assert.equal(
+        checksum(Buffer.from(await archive.arrayBuffer())),
+        integrity,
+        "Published tarball checksum mismatch",
+      );
+    }
     return "present";
   }
   // Explicit npm --tag can otherwise move a channel backwards on a late rerun.
@@ -113,7 +158,7 @@ async function lookup(version, channel, integrity, verifying = false) {
   return "missing";
 }
 
-// npm may accept a tarball before its package metadata becomes public.
+// npm may expose the version before the tarball becomes downloadable.
 // Only the credential-free verifier polls. Registry conflicts still throw.
 async function verify(version, channel, integrity) {
   const deadline = Date.now() + 15 * 60_000;
@@ -121,7 +166,7 @@ async function verify(version, channel, integrity) {
     const remaining = deadline - Date.now();
     assert.ok(
       remaining > 0,
-      "npm version still missing after 15 minutes. Retry verification only.",
+      "npm version or tarball still missing after 15 minutes. Retry verification only.",
     );
     await new Promise((resolve) =>
       setTimeout(resolve, Math.min(20_000, remaining)),
