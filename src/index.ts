@@ -7,7 +7,7 @@ import {
   type Interceptor,
 } from "@connectrpc/connect";
 import { createConnectTransport } from "@connectrpc/connect-node";
-import type { JsonObject } from "@bufbuild/protobuf";
+import type { ModelMap, SpecName } from "./models/types.js";
 import { streamMethods, duration } from "./streams.js";
 import { catalogReads } from "./catalog.js";
 import { diagnostics, modelProvenance } from "./diagnostics.js";
@@ -15,7 +15,7 @@ import { licensing } from "./licensing.js";
 import { checkResources, uint } from "./pages.js";
 import { lifecycle } from "./lifecycle.js";
 import { connections } from "./connections.js";
-import { validateSpec, required } from "./spec.js";
+import { checkedModel, required } from "./spec.js";
 import {
   CatalogService,
   LicensingService,
@@ -27,6 +27,9 @@ import {
   type ArtifactFile,
 } from "./v1alpha1.js";
 
+export type * from "./models/types.js";
+export { connectors } from "./models/types.js";
+export { readSpec } from "./spec.js";
 export { Code, ConnectError } from "@connectrpc/connect";
 export type { Resource, ArtifactFile };
 export {
@@ -60,7 +63,6 @@ export type { PageOptions } from "./pages.js";
 export type { WatchEvent, LogOptions } from "./streams.js";
 export type {
   ConnectionType,
-  Selector,
   BrowseOptions,
   SourceEntry,
 } from "./connections.js";
@@ -234,11 +236,15 @@ export class Client {
       return { namespace, name: run.name, uid: run.uid };
     };
     const create =
-      (submit: typeof training.createTrainingRun, preview = false) =>
-      async (name: string, spec: JsonObject, opts?: RequestOptions) => {
+      <K extends SpecName>(
+        kind: K,
+        submit: typeof training.createTrainingRun,
+        preview = false,
+      ) =>
+      async (name: string, spec: ModelMap[K], opts?: RequestOptions) => {
         required(name, "Resource name");
         const resource = await submit(
-          { namespace, name, spec: validateSpec(spec) },
+          { namespace, name, spec: checkedModel(kind, spec) },
           opts,
         );
         // Advisory previews have no persisted Kubernetes identity yet.
@@ -263,13 +269,14 @@ export class Client {
           throw new RunError("Unexpected resource identity", resource);
         return resource;
       };
-    const singleton = (
+    const singleton = <K extends SpecName>(
+      kind: K,
       submit: typeof catalog.createArtifactStore,
       read: typeof catalog.getArtifactStore,
     ) => ({
       get: (opts?: RequestOptions) => get(read)("default", opts),
-      create: (spec: JsonObject, opts?: RequestOptions) =>
-        create(submit)("default", spec, opts),
+      create: (spec: ModelMap[K], opts?: RequestOptions) =>
+        create(kind, submit)("default", spec, opts),
     });
     const waiter =
       (get: typeof training.getTrainingRun) =>
@@ -315,14 +322,17 @@ export class Client {
       createClient(LicensingService, transport),
     );
     this.artifactStore = singleton(
+      "ArtifactStoreSpec",
       catalog.createArtifactStore,
       catalog.getArtifactStore,
     );
     this.ballistaCluster = singleton(
+      "BallistaClusterSpec",
       catalog.createBallistaCluster,
       catalog.getBallistaCluster,
     );
     this.prokrustPolicy = singleton(
+      "ProkrustPolicySpec",
       catalog.createProkrustPolicy,
       catalog.getProkrustPolicy,
     );
@@ -345,18 +355,25 @@ export class Client {
     this.lifecycle = lifecycle(ref, catalog, training, prediction, providers);
     this.connections = connections(namespace, providers);
     this.graphs = {
-      create: create(catalog.createGraph),
+      create: create("GraphSpec", catalog.createGraph),
       get: get(catalog.getGraph),
       list: pager(namespace, catalog.listGraphs),
     };
-    this.createPredictionQuery = create(catalog.createPredictionQuery);
+    this.createPredictionQuery = create(
+      "PredictionQuerySpec",
+      catalog.createPredictionQuery,
+    );
     this.previewSnapshotPreparation = create(
+      "SnapshotPreparationSpec",
       catalog.previewSnapshotPreparation,
       true,
     );
-    this.createSnapshotPreparation = create(catalog.createSnapshotPreparation);
+    this.createSnapshotPreparation = create(
+      "SnapshotPreparationSpec",
+      catalog.createSnapshotPreparation,
+    );
     this.tables = {
-      create: create(catalog.createTable),
+      create: create("TableSpec", catalog.createTable),
       get: (name: string, opts?: RequestOptions) =>
         catalog.getTable({ namespace, name }, opts),
       list: pager(namespace, catalog.listTables),
@@ -397,19 +414,22 @@ export class Client {
       },
     };
     this.trainingStudies = {
-      create: create(training.createTrainingStudy),
+      create: create("TrainingStudySpec", training.createTrainingStudy),
       get: get(training.getTrainingStudy),
       list: pager(namespace, training.listTrainingStudies),
       watch: watch(training.watchTrainingStudy),
     };
     this.inferenceEndpoints = {
-      create: create(prediction.createInferenceEndpoint),
+      create: create(
+        "InferenceEndpointSpec",
+        prediction.createInferenceEndpoint,
+      ),
       get: get(prediction.getInferenceEndpoint),
       list: pager(namespace, prediction.listInferenceEndpoints),
       watch: watch(prediction.watchInferenceEndpoint),
     };
     this.snapshotBuilds = {
-      create: create(catalog.createSnapshotBuild),
+      create: create("SnapshotBuildSpec", catalog.createSnapshotBuild),
       get: get(catalog.getSnapshotBuild),
       list: pager(namespace, catalog.listSnapshotBuilds),
       watch: watch(catalog.watchSnapshotBuild),
@@ -419,7 +439,7 @@ export class Client {
       ),
     };
     this.tableSnapshots = {
-      create: create(catalog.createTableSnapshot),
+      create: create("TableSnapshotSpec", catalog.createTableSnapshot),
       get: get(catalog.getTableSnapshot),
       list: pager(namespace, catalog.listTableSnapshots),
       history: history("TableSnapshot"),
@@ -436,7 +456,7 @@ export class Client {
       ),
     };
     this.graphSnapshots = {
-      create: create(catalog.createGraphSnapshot),
+      create: create("GraphSnapshotSpec", catalog.createGraphSnapshot),
       get: get(catalog.getGraphSnapshot),
       list: pager(namespace, catalog.listGraphSnapshots),
       history: history("GraphSnapshot"),
@@ -453,7 +473,7 @@ export class Client {
         training.listTrainingRunLogTargets,
         training.streamTrainingRunLogs,
       ),
-      create: create(training.createTrainingRun),
+      create: create("TrainingRunSpec", training.createTrainingRun),
       get: (name: string, opts?: RequestOptions) =>
         training.getTrainingRun({ namespace, name }, opts),
       list: pager(namespace, training.listTrainingRuns),
@@ -467,7 +487,7 @@ export class Client {
       },
     };
     this.predictions = {
-      create: create(prediction.createPredictionRun),
+      create: create("PredictionRunSpec", prediction.createPredictionRun),
       get: (name: string, opts?: RequestOptions) =>
         prediction.getPredictionRun({ namespace, name }, opts),
       list: pager(namespace, prediction.listPredictionRuns),

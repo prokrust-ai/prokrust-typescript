@@ -10,9 +10,12 @@ tar -xzf "$tmp/source.tgz" -C "$tmp"
 root="$tmp/control-proto-$revision"
 test "$(cat "$root/buf.commit")" = "$(jq -r .control.commit sdk.lock.json)"
 node_modules/.bin/buf generate "$root/proto" --output "$tmp"
+python3 -B scripts/generate_models.py "$tmp/models"
 if [[ ${1:-} == --check ]]; then
+    diff -ru src/models "$tmp/models"
     diff -ru src/gen "$tmp/gen"
 else
-    mkdir -p src/gen
+    mkdir -p src/gen src/models
+    cp -R "$tmp/models/." src/models/
     cp -R "$tmp/gen/." src/gen/
 fi
