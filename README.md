@@ -183,6 +183,123 @@ end streams earlier. The [prediction example](examples/observe.mjs) accepts
 `watch RUN`, `logs RUN` or `download RUN INDEX PATH`. After building this checkout,
 run `node examples/observe.mjs logs event-scores` with the environment above.
 
+## Workspace resources and snapshots
+
+This checkout exposes all 121 operations implemented by Web API v0.41.0
+against control-proto v0.6.0. The published RC2 predates these additions.
+The 18 retired RPCs that return `Unimplemented` have no client helpers.
+
+| Client group | Operations |
+| --- | --- |
+| `artifactStore`, `ballistaCluster`, `prokrustPolicy` | `get()` and `create(spec)` use the resource name `default` for each singleton |
+| `tableSnapshots`, `graphSnapshots`, `snapshotBuilds`, `trainingStudies`, `inferenceEndpoints` | `get(name)`, `create(name, spec)`, `list({ pageSize })` and `watch` |
+| `models` | `get(name)`, `list()`, `report(model)` and `diagnostics` |
+| `graphs` | `list()` alongside `get` and `create` |
+
+Resource lists are async iterables. This includes `client.listPredictionQueries()`
+and `client.listSnapshotPreparations()`. Use the resource returned by a read
+to pin its namespace, name and UID for subsequent operations. The model
+report's `trainingRunUid` identifies the producing run.
+
+For table or graph history, pass exactly one of `parentName` or
+`orphanedOnly: true`. Omit `pageSize` for counts only. Use 1–100 to fetch
+resources, then pass `nextPageToken` as `pageToken` with the same selection.
+
+```js
+const page = await client.tableSnapshots.history({
+  parentName: "events",
+  pageSize: 10,
+});
+const snapshot = page.resources.find((s) => s.status?.phase === "Succeeded");
+if (snapshot) {
+  const profile = await client.tableSnapshots.profile(snapshot);
+  console.log(profile.rowCount, profile.unavailableReason);
+  for await (const file of client.tableSnapshots.files(snapshot)) {
+    const preview = await client.tableSnapshots.preview(snapshot, file, {
+      rowLimit: 5,
+    });
+    console.log(preview.totalRows);
+    break;
+  }
+}
+```
+
+Read a published conversion report with
+`client.tableSnapshots.conversionReport(snapshot, { manifestDigest, reportIndex: 0 })`.
+Take the digest from the file listing. Pass `manifestDigest: ""` explicitly
+for failed build reports. Keep the original `reportJson` text for exact
+numbers and check `truncated` before interpreting display arrays.
+
+## Activity and training diagnostics
+
+`client.activities.list({ kinds, states, pageSize, pageToken })` returns a
+page of roots and an inventory revision. Pass a root's `resourceRef` to
+`client.activities.get(ref)` to inspect nodes, edges and `incomplete`.
+Planned or inaccessible nodes can lack a reference. For a TrainingRun,
+PredictionRun or SnapshotBuild use `client.activities.execution(ref)` and
+pin its `workflowRef` on later pages. Check `unavailableReason` before
+using workflow details. All three methods return one page at a time.
+
+Run `node examples/diagnostics.mjs TRAINING_RUN` for a read-only summary.
+Both `client.training.diagnostics` and `client.models.diagnostics` support
+the same calls, scoped to the corresponding resource kind.
+
+```js
+const model = await client.models.get("forecast");
+const diagnostics = client.models.diagnostics;
+const summary = await diagnostics.summary(model);
+const { attemptUid, revision, stateToken } = summary;
+if (attemptUid && ["Live", "Sealed", "Partial"].includes(summary.availability)) {
+  const events = await diagnostics.events(model, { attemptUid, limit: 25 });
+  console.log(events.events.length, events.resync);
+  const refresh = await diagnostics.summary(model, {
+    attemptUid,
+    ifRevision: revision,
+    ifStateToken: stateToken,
+  });
+  console.log(refresh.notModified ? summary.phase : refresh.phase);
+}
+```
+
+Use `diagnostics.metrics(model, { attemptUid, metricKeys, axis, from: 0n })`
+with 1–8 recorded series keys and an advertised axis (`epoch`, `step` or
+`elapsed`). Use `bigint` for bounds and revisions. For JSON Lines call
+`diagnostics.export(model, { attemptUid })` and pin its revision with
+`expectedRevision` on subsequent calls. Keep the raw `jsonl` text.
+While `hasMore` is true, pass the returned `cursor` with the same caller,
+attempt and query. On `resync`, discard partial results and restart from
+a fresh summary. Treat gaps, downsampling and unavailable telemetry as
+distinct from zero values.
+
+## License reporting
+
+Choose the report scope explicitly. Pin workload pages to the
+same collection as the status read. An aborted request means the report
+changed during pagination. Refresh status and restart the listing.
+
+```js
+import { LicenseReportScope } from "@prokrust-ai/sdk";
+const scope = LicenseReportScope.NAMESPACE;
+const status = await client.licensing.status({ scope });
+let pageToken = "";
+let count = 0;
+do {
+  const page = await client.licensing.workloads({
+    scope,
+    expectedSnapshotId: status.snapshotId,
+    pageToken,
+  });
+  count += page.workloads.length;
+  pageToken = page.nextPageToken;
+} while (pageToken);
+console.log({ count, stale: status.stale, collected: status.collectionSuccess });
+```
+
+Installation reports require separate permission and explicit
+`{ scope: LicenseReportScope.INSTALLATION }` on both calls. The administrator-only
+`client.licensing.activation({ scope: LicenseReportScope.INSTALLATION })` reads readiness and any pending DNS
+challenge. Keep the challenge private. None of these calls renews a license.
+
 ## Resource lifecycle
 
 These methods are available on `client.lifecycle` from this checkout. The
