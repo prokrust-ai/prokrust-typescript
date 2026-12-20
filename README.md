@@ -116,6 +116,73 @@ Use `getNamespaceSetup()`, `listConnectorProviders()`, `getPredictionQuery(name)
 
 Pass an AbortSignal as `signal` to stop a request or wait. Waits check the run UID and observed generation. A wait timeout stops polling and leaves the job running. On ambiguous submission errors, inspect the run by name before deciding whether to retry. Errors preserve the Connect code. A `RunError` includes the last resource.
 
+## Watch resources, read logs and download files
+
+Use this checkout for these helpers. The published `0.1.0-rc.2` package predates them.
+
+| Client property | Watch | Log targets and logs | Files and download |
+| --- | --- | --- | --- |
+| `predictions`, `tableSnapshots` | Yes | Yes | Yes |
+| `training`, `snapshotBuilds`, `graphSnapshots` | Yes | Yes | |
+| `trainingStudies`, `inferenceEndpoints` | Yes | | |
+
+Pass a resource from a prior read, or start a watch by name and use its
+first snapshot as the identity for later operations. Each watch pins the UID
+and rejects a replacement with the same name.
+
+```js
+import { WatchEventType } from "@prokrust-ai/sdk";
+
+const run = await client.training.get("event-model");
+for await (const { type, resource } of client.training.watch(run)) {
+  console.log(WatchEventType[type], resource.status?.phase);
+  if (type === WatchEventType.DELETED || resource.status?.phase === "Running") break;
+}
+```
+
+Watches and logs are lazy async iterators. Break the loop to close a stream
+or pass an AbortSignal to interrupt a pending read. Each iterator opens one request. To watch again
+after clean closure, pass the last event's `resource` to `watch()` with the
+same overall deadline signal. This pins the UID, rereads the KSA token and
+starts with a fresh snapshot. Stop on deletion. Server errors, including
+deadline errors, propagate.
+
+Select a pod and container from the workload's log targets. Set `tailLines`
+to 1–10000 for recent lines or 0 for the full log. Set `follow: true` to
+wait for more lines. Logs never reconnect automatically.
+
+```js
+const [target] = await client.training.logTargets(run);
+if (target) {
+  for await (const { line } of client.training.logs(run, target, { tailLines: 50 })) {
+    console.log(line);
+  }
+}
+```
+
+Use an entry from the same resource's `files()` listing. `download()` returns
+a `Uint8Array` after verifying manifest and file metadata, offsets, length,
+SHA-256 and successful stream completion. The limit is 16 MiB per file
+with chunks up to 64 KiB. Choose a local output path yourself.
+
+```js
+import { writeFile } from "node:fs/promises";
+
+const result = await client.predictions.get("event-scores");
+for await (const entry of client.predictions.files(result)) {
+  if (entry.file.index !== 0) continue;
+  const bytes = await client.predictions.download(result, entry);
+  await writeFile("scores.bin", bytes, { flag: "wx", mode: 0o600 });
+  break;
+}
+```
+
+The default timeout is 16 minutes for watches and logs and five minutes for
+downloads. Override it with `timeoutMs` on the client or call. The server may
+end streams earlier. The [prediction example](examples/observe.mjs) accepts
+`watch RUN`, `logs RUN` or `download RUN INDEX PATH`. After building this checkout,
+run `node examples/observe.mjs logs event-scores` with the environment above.
+
 ## Development
 
 Use Node 24 LTS, npm, curl, jq, tar and OpenSSL. Run `npm ci`, then `scripts/check.sh` for code generation checks, TypeScript compilation, local HTTPS tests and a package dry run. Run `npm run generate` after updating [the schema pin](sdk.lock.json). The `@prokrust-ai/sdk/v1alpha1` export provides descriptors for all five control services. Eighteen legacy RPCs return unimplemented. Use the provider catalog for connections and source inspection, and the separate profile API for live table samples.

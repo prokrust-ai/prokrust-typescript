@@ -7,6 +7,7 @@ import {
 } from "@connectrpc/connect";
 import { createConnectTransport } from "@connectrpc/connect-node";
 import type { JsonObject } from "@bufbuild/protobuf";
+import { streamMethods, duration } from "./streams.js";
 import { connections } from "./connections.js";
 import { validateSpec, required } from "./spec.js";
 import {
@@ -21,6 +22,12 @@ import {
 
 export { Code, ConnectError } from "@connectrpc/connect";
 export type { Resource, ArtifactFile };
+export {
+  WatchEventType,
+  type LogTarget,
+  type StreamLogsResponse,
+} from "./v1alpha1.js";
+export type { WatchEvent, LogOptions } from "./streams.js";
 export type {
   ConnectionType,
   Selector,
@@ -51,14 +58,6 @@ export class RunError extends Error {
     super(message);
     this.name = "RunError";
   }
-}
-
-function positive(value: number) {
-  if (!Number.isSafeInteger(value) || value < 1 || value > 2147483647)
-    throw new RangeError(
-      "Duration must be a positive 32-bit integer in milliseconds",
-    );
-  return value;
 }
 
 function authorization(options: Options): Interceptor {
@@ -107,6 +106,11 @@ function pager(namespace: string, list: List) {
 
 /** A namespace-scoped Node.js client. Every RPC reads the current KSA token. */
 export class Client {
+  readonly snapshotBuilds;
+  readonly tableSnapshots;
+  readonly graphSnapshots;
+  readonly trainingStudies;
+  readonly inferenceEndpoints;
   readonly connections;
   readonly tables;
   readonly graphs;
@@ -133,21 +137,29 @@ export class Client {
       !namespace.trim()
     )
       throw new TypeError("Expected an HTTPS origin and workspace namespace");
-    const timeoutMs = positive(options.timeoutMs ?? 30000);
-    const transport = createConnectTransport({
+    const timeoutMs = duration(options.timeoutMs ?? 30000);
+    const config = {
       baseUrl: url.origin,
-      httpVersion: "1.1",
+      httpVersion: "1.1" as const,
       useBinaryFormat: false,
       defaultTimeoutMs: timeoutMs,
       interceptors: [authorization(options)],
-    });
+    };
+    // Bound individual stream frames without changing the existing unary limits.
+    const transport = {
+      unary: createConnectTransport(config).unary,
+      stream: createConnectTransport({
+        ...config,
+        readMaxBytes: 16 * 1024 * 1024,
+      }).stream,
+    };
     const catalog = createClient(CatalogService, transport);
     const providers = createClient(ProviderCatalogService, transport);
     const training = createClient(TrainingService, transport);
     const prediction = createClient(PredictionService, transport);
     const ref = (run: Run) => {
-      if (!run.uid || !run.name || run.namespace !== namespace)
-        throw new Error("Expected a run UID and name in this namespace");
+      if (!run.uid?.trim() || !run.name?.trim() || run.namespace !== namespace)
+        throw new Error("Expected a resource UID and name in this namespace");
       return { namespace, name: run.name, uid: run.uid };
     };
     const create =
@@ -171,9 +183,9 @@ export class Client {
       (get: typeof training.getTrainingRun) =>
       async (run: Run, opts: WaitOptions = {}): Promise<Resource> => {
         const { name, uid } = ref(run);
-        const interval = positive(opts.intervalMs ?? 2000);
+        const interval = duration(opts.intervalMs ?? 2000);
         const deadline = AbortSignal.timeout(
-          positive(opts.timeoutMs ?? 1800000),
+          duration(opts.timeoutMs ?? 1800000),
         );
         const signal = opts.signal
           ? AbortSignal.any([deadline, opts.signal])
@@ -241,7 +253,46 @@ export class Client {
         catalog.getTable({ namespace, name }, opts),
       list: pager(namespace, catalog.listTables),
     };
+    const { watch, logging, artifacts } = streamMethods(
+      namespace,
+      ref,
+      options.timeoutMs,
+    );
+    this.trainingStudies = { watch: watch(training.watchTrainingStudy) };
+    this.inferenceEndpoints = {
+      watch: watch(prediction.watchInferenceEndpoint),
+    };
+    this.snapshotBuilds = {
+      watch: watch(catalog.watchSnapshotBuild),
+      ...logging(
+        catalog.listSnapshotBuildLogTargets,
+        catalog.streamSnapshotBuildLogs,
+      ),
+    };
+    this.tableSnapshots = {
+      watch: watch(catalog.watchTableSnapshot),
+      ...logging(
+        catalog.listTableSnapshotLogTargets,
+        catalog.streamTableSnapshotLogs,
+      ),
+      ...artifacts(
+        catalog.listTableSnapshotFiles,
+        catalog.downloadTableSnapshotFile,
+      ),
+    };
+    this.graphSnapshots = {
+      watch: watch(catalog.watchGraphSnapshot),
+      ...logging(
+        catalog.listGraphSnapshotLogTargets,
+        catalog.streamGraphSnapshotLogs,
+      ),
+    };
     this.training = {
+      watch: watch(training.watchTrainingRun),
+      ...logging(
+        training.listTrainingRunLogTargets,
+        training.streamTrainingRunLogs,
+      ),
       create: create(training.createTrainingRun),
       get: (name: string, opts?: RequestOptions) =>
         training.getTrainingRun({ namespace, name }, opts),
@@ -261,31 +312,15 @@ export class Client {
         prediction.getPredictionRun({ namespace, name }, opts),
       list: pager(namespace, prediction.listPredictionRuns),
       wait: waiter(prediction.getPredictionRun),
-      async *files(
-        run: Run,
-        opts: RequestOptions & { pageSize?: number } = {},
-      ): AsyncGenerator<PublishedFile> {
-        const id = ref(run);
-        let offset = 0,
-          digest = "";
-        for (;;) {
-          const page = await prediction.listPredictionRunFiles(
-            { ...id, offset, pageSize: opts.pageSize ?? 0 },
-            opts,
-          );
-          if (
-            !page.manifestDigest ||
-            (digest && digest !== page.manifestDigest)
-          )
-            throw new Error("Missing or changed manifest");
-          digest = page.manifestDigest;
-          for (const file of page.files) yield { manifestDigest: digest, file };
-          if (!page.hasMore) break;
-          if (page.nextOffset <= offset)
-            throw new Error("File offset did not advance");
-          offset = page.nextOffset;
-        }
-      },
+      watch: watch(prediction.watchPredictionRun),
+      ...logging(
+        prediction.listPredictionRunLogTargets,
+        prediction.streamPredictionRunLogs,
+      ),
+      ...artifacts(
+        prediction.listPredictionRunFiles,
+        prediction.downloadPredictionRunFile,
+      ),
       preview: async (
         run: Run,
         entry: PublishedFile,
