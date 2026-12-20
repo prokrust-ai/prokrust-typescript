@@ -5,7 +5,7 @@ Use TypeScript or JavaScript to inspect a workspace, submit training and batch p
 Install the stable SDK from npm.
 
 ```sh
-npm install @prokrust-ai/sdk@0.3.0
+npm install @prokrust-ai/sdk@0.4.0
 ```
 
 Use `npm install @prokrust-ai/sdk` to follow the latest stable release.
@@ -39,26 +39,33 @@ The SDK pins [control-proto v0.6.0](https://github.com/prokrust-ai/control-proto
 
 Reuse the client above with a KSA allowed to list providers and create
 connections. Choose an enabled provider and one of its registered types.
-For Synthetic, use a new name in your workspace.
+This example reads the public UCI Online Retail customers file. Enable GitHub v1.1.1 and use a new name in your workspace.
 
 ```js
 import { connectors } from "@prokrust-ai/sdk";
 
 const { providers } = await client.listConnectorProviders();
-const provider = providers.find(p => p.enabled && p.id === "prokrust.ai/synthetic");
-const form = provider?.connections.find(c => c.type?.kind === "SyntheticConnection");
-const type = connectors.synthetic;
-if (!provider || form?.type?.apiVersion !== type.apiVersion) throw new Error("Synthetic is unavailable");
-const connection = await client.connections.create(type, "fixture", {
-  seed: 42, partitions: 2, rowsPerPartition: 64,
+const provider = providers.find(p => p.enabled && p.id === "prokrust.ai/github");
+const form = provider?.connections.find(c => c.type?.kind === "GitHubConnection");
+const type = connectors.github;
+if (!provider || form?.type?.apiVersion !== type.apiVersion) throw new Error("GitHub is unavailable");
+const connection = await client.connections.create(type, "uci-retail-github", {
+  repository: "prokrust-ai/datasets",
+  commit: "e78434217f72860a6c3c2ba698de0693d5b42c9a",
+  files: [{
+    path: "uci-retail/v1/customers.parquet",
+    bytes: 68691,
+    sha256: "67b73d2605c5737b04d4c9a78683004bfecd404265f89ac00ad5f82392a45201",
+  }],
 });
 console.log(connection.name, connection.uid);
 ```
 
 The `connectors` constants select the configuration and selector types for
-`synthetic`, `s3`, `gcs`, `bigquery`, `iceberg` and `paimon`. For instance,
-`connectors.s3` selects `S3ConnectionSpec` and `S3Selector`. Use secret
-references when required. Additional providers require matching generated models.
+`github`, `adls`, `databricks`, `postgres`, `redshift`, `snowflake`, `synthetic`,
+`s3`, `gcs`, `bigquery`, `iceberg` and `paimon`. For example,
+`connectors.github` selects `GitHubConnectionSpec` and `GitHubSelector`.
+Use a Secret reference for private repositories. Keep credentials out of the spec. Additional providers require matching generated models.
 
 All create, update and preview methods infer the resource spec type. For
 separate variables, use `satisfies TableSpec` or an explicit type annotation.
@@ -85,12 +92,12 @@ if (provider.capabilities.includes("browse")) {
 const selector = provider.selectors.find(s => s.defaultForNew);
 if (provider.capabilities.includes("inspect") && selector?.schemaVersion === "v1") {
   await client.connections.inspect(type, connection, {
-    schemaVersion: selector.schemaVersion, config: { dataset: "events" },
+    schemaVersion: selector.schemaVersion, config: { path: "uci-retail/v1/customers.parquet" },
   });
 }
 ```
 
-For the full workflow, run [the Synthetic example](examples/prepare.mjs)
+For a separate test workflow, run [the Synthetic example](examples/prepare.mjs)
 **instead of** the creation snippet in a fresh workspace. Run `npm ci`,
 `npm run build` and `node examples/prepare.mjs` from this checkout. Set
 the three environment variables above. The KSA needs provider discovery,
@@ -215,7 +222,7 @@ run `node examples/observe.mjs logs event-scores` with the environment above.
 
 ## Workspace resources and snapshots
 
-Version `0.3.0` exposes all 121 operations implemented by Web API v0.41.0
+Version `0.4.0` exposes all 121 operations implemented by Web API v0.41.0
 against control-proto v0.6.0.
 The 18 retired RPCs that return `Unimplemented` have no client helpers.
 
@@ -441,7 +448,7 @@ Finalizers can delay removal.
 ## Development
 
 Resource models come from the public `prokrust-crds` 0.43.0 chart and its
-locked provider releases. [scripts/extract_models.py](scripts/extract_models.py)
+locked provider releases, plus GitHub 1.1.1 and the five standalone database, warehouse and lake providers at 1.0.0. [scripts/extract_models.py](scripts/extract_models.py)
 verifies the chart and descriptor checksums and refreshes `scripts/models.json`
 with Helm and PyYAML 6. Run `python3 -B scripts/generate_models.py` for
 offline regeneration.
