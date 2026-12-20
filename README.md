@@ -2,6 +2,10 @@
 
 Use TypeScript or JavaScript to inspect a workspace, submit training and batch prediction runs and preview published rows. The SDK targets Node.js 22 or newer and uses ECMAScript modules. To install from a checkout, run `npm ci` and `npm pack`, then install the resulting tarball in your application.
 
+Install a release candidate with `npm install @prokrust-ai/sdk@next`. Until
+the first stable release, an unversioned install can resolve to the initial
+candidate even when newer candidates exist.
+
 ## Read tables
 
 Configure `PROKRUST_URL` with the installation HTTPS origin, `PROKRUST_NAMESPACE` with the workspace name and `PROKRUST_TOKEN_FILE` with the projected Kubernetes ServiceAccount (KSA) token file path. Grant the account permission to read tables in that workspace.
@@ -66,34 +70,32 @@ verify the protected App tag and create the GitHub Release. The local
 channel and prepares the package from that exact commit. Its read-only
 build and consumer jobs have no registry credentials.
 
-### First npm publication
+### npm publication and verification
 
-Confirm ownership of the `@prokrust-ai` scope and public publishing access.
-The first run stops at registry lookup after uploading the checked tarball
-as a workflow artifact. Download the artifact for the verified release,
-unzip it and compare its SHA-512 integrity with the package job. Use the
-owner's local npm login with 2FA for this first upload.
-
-```sh
-file=prokrust-ai-sdk-0.1.0-rc.1.tgz
-printf 'sha512-'
-openssl dgst -sha512 -binary "$file" | openssl base64 -A
-echo
-npm publish "./$file" --ignore-scripts --access public --tag next
-```
-
-Use `next` for a release candidate. For a first stable release, use the
-matching stable tarball and `--tag latest`. Verify the channels with
-`npm view @prokrust-ai/sdk dist-tags`. Never assign `latest` to a candidate.
+Candidates publish with `--tag next`. Stable releases use `--tag latest`.
+On the first publication npm also assigned `latest` to `0.1.0-rc.1` and
+[rejected removal of that tag](https://github.com/npm/cli/issues/8490).
+Until a stable version appears in the registry or its publication history,
+the workflow accepts that one candidate on `latest` only if its SHA-512
+matches the [original package job](https://github.com/prokrust-ai/prokrust-typescript/actions/runs/50579125913).
+Later candidates advance only `next`. The first stable publication replaces
+the initial `latest` and ends this exception. No other candidate is allowed
+on `latest`.
 
 In the npm package settings, add a [trusted GitHub Actions publisher](https://docs.npmjs.com/trusted-publishers/)
 for `prokrust-ai/prokrust-typescript`, workflow `publish.yml`, protected
 environment `npm`. Subsequent runs publish the tested tarball using GitHub
 OIDC and provenance on a GitHub-hosted runner. No npm token is needed.
-An independent job checks the exact integrity and channel, installs the
-registry package and tests JavaScript and strict TypeScript imports.
+If npm returns 404 for the package before upload, stop for an owner to
+review the package and scope. Never republish an existing version.
+An independent job waits up to 15 minutes for both registry metadata and
+the tarball, checks the channel and SHA-512 of the downloaded bytes, then
+tests JavaScript and strict TypeScript imports in a clean installation.
+Checksum and channel conflicts fail immediately.
 
-After bootstrap or an uncertain result, rerun **all jobs** for the original
-tag. Matching bytes and channel skip upload. Stop on an unexpected checksum,
-a newer release on the channel or an incorrect dist-tag. Review the registry
-before any corrective action. Never overwrite a version or move a Git tag.
+To verify a published version independently, run
+[Verify npm release](.github/workflows/verify-npm.yml) from `main`.
+Supply the GitHub release tag and the `sha512-...` value printed by the
+original package job. The version must still be current on its channel.
+Use this read-only check after a manual upload or a visibility timeout.
+It never publishes or moves tags.
