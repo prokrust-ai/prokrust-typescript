@@ -2,9 +2,14 @@
 
 Use TypeScript or JavaScript to inspect a workspace, submit training and batch prediction runs and preview published rows. The SDK targets Node.js 22 or newer and uses ECMAScript modules. To install from a checkout, run `npm ci` and `npm pack`, then install the resulting tarball in your application.
 
-Install a release candidate with `npm install @prokrust-ai/sdk@next`. Until
-the first stable release, an unversioned install can resolve to the initial
-candidate even when newer candidates exist.
+Install the stable SDK from npm.
+
+```sh
+npm install @prokrust-ai/sdk@0.2.0
+```
+
+Use `npm install @prokrust-ai/sdk` to follow the latest stable release.
+The `next` channel tracks release candidates and can be older than stable.
 
 ## Read tables
 
@@ -28,8 +33,7 @@ The client reads the current KSA token on every request. Alternatively pass a `k
 
 ## Create a connection and prepare inputs
 
-These helpers are available from this checkout. Published `0.1.0-rc.2` predates
-input authoring. The SDK pins [control-proto v0.6.0](https://github.com/prokrust-ai/control-proto/releases/tag/v0.6.0).
+The SDK pins [control-proto v0.6.0](https://github.com/prokrust-ai/control-proto/releases/tag/v0.6.0).
 
 Reuse the client above with a KSA allowed to list providers and create
 connections. Choose an enabled provider and one of its registered types.
@@ -118,8 +122,6 @@ Pass an AbortSignal as `signal` to stop a request or wait. Waits check the run U
 
 ## Watch resources, read logs and download files
 
-Use this checkout for these helpers. The published `0.1.0-rc.2` package predates them.
-
 | Client property | Watch | Log targets and logs | Files and download |
 | --- | --- | --- | --- |
 | `predictions`, `tableSnapshots` | Yes | Yes | Yes |
@@ -185,8 +187,8 @@ run `node examples/observe.mjs logs event-scores` with the environment above.
 
 ## Workspace resources and snapshots
 
-This checkout exposes all 121 operations implemented by Web API v0.41.0
-against control-proto v0.6.0. The published RC2 predates these additions.
+Version `0.2.0` exposes all 121 operations implemented by Web API v0.41.0
+against control-proto v0.6.0.
 The 18 retired RPCs that return `Unimplemented` have no client helpers.
 
 | Client group | Operations |
@@ -302,9 +304,8 @@ challenge. Keep the challenge private. None of these calls renews a license.
 
 ## Resource lifecycle
 
-These methods are available on `client.lifecycle` from this checkout. The
-published `0.1.0-rc.2` package predates them. Reuse the client above. Use a
-current read or watch event from the same workspace. For resources without
+Call `client.lifecycle` methods with a current read or watch event
+from the same workspace. For resources without
 a get helper, supply `{ namespace, name, uid, resourceVersion }` from current
 Kubernetes metadata. Keep the version as an opaque string.
 
@@ -405,8 +406,7 @@ Use Node 24 LTS, npm, curl, jq, tar and OpenSSL. Run `npm ci`, then `scripts/che
 Open a pull request from this repository’s `main` to `pre-release` for a
 candidate or to `release` for a stable version. Choose **Create a merge commit**.
 The shared workflow checks the merge and tags its second parent, the reviewed
-main commit. The first version is `v0.1.0-rc.1` or `v0.1.0`. Subsequent
-promotions follow the [shared version rules](https://github.com/prokrust-ai/github-workflows).
+main commit. After the initial `v0.1.0-rc.1`, promotions follow the [shared version rules](https://github.com/prokrust-ai/github-workflows).
 
 [Shared workflows v1.2.0](https://github.com/prokrust-ai/github-workflows/tree/v1.2.0)
 verify the protected App tag and create the GitHub Release. The local
