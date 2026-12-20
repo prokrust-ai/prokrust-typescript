@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { Client } from "@connectrpc/connect";
+import { uint, uint64 } from "./pages.js";
 import { required } from "./spec.js";
 import {
   WatchEventType,
@@ -22,7 +23,7 @@ export type LogOptions = RequestOptions & {
 };
 
 const maxFileBytes = 16n * 1024n * 1024n;
-const sha256 = /^sha256:[0-9a-f]{64}$/;
+export const sha256 = /^sha256:[0-9a-f]{64}$/;
 
 export function duration(value: number) {
   if (!Number.isSafeInteger(value) || value < 1 || value > 2147483647)
@@ -157,8 +158,45 @@ export function streamMethods(
   function artifacts(
     list: Catalog["listTableSnapshotFiles"],
     stream: Catalog["downloadTableSnapshotFile"],
+    preview: Catalog["previewTableSnapshot"],
   ) {
     return {
+      preview: async (
+        owner: ResourceIdentity,
+        entry: PublishedFile,
+        opts: RequestOptions & {
+          rowLimit?: number;
+          rowOffset?: bigint;
+          maxBytes?: number;
+        } = {},
+      ) => {
+        const {
+          manifestDigest,
+          file: { index, digest },
+        } = entry;
+        const rowOffset = uint64(opts.rowOffset ?? 0n, "rowOffset");
+        required(manifestDigest, "Manifest digest");
+        const result = await preview(
+          {
+            ...ref(owner),
+            manifestDigest,
+            fileIndex: uint(index, "fileIndex"),
+            rowLimit: uint(opts.rowLimit ?? 5, "rowLimit", 100),
+            rowOffset,
+            maxBytes: uint(opts.maxBytes ?? 0, "maxBytes", 1048576),
+          },
+          opts,
+        );
+        if (
+          result.manifestDigest !== manifestDigest ||
+          result.file?.index !== index ||
+          (digest && result.file.digest !== digest)
+        )
+          throw new Error("Preview identity mismatch");
+        if (result.hasMore && result.nextRowOffset <= rowOffset)
+          throw new Error("Preview offset did not advance");
+        return result;
+      },
       async *files(
         owner: ResourceIdentity,
         opts: RequestOptions & { pageSize?: number } = {},

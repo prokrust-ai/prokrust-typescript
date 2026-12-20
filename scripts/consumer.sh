@@ -11,6 +11,10 @@ import { Client } from '@prokrust-ai/sdk';
 import { CatalogService } from '@prokrust-ai/sdk/v1alpha1';
 const c = new Client({origin:"https://example.org",namespace:"lab",ksaToken:()=>"mock"});
 assert.equal(CatalogService.typeName, "prokrust.api.v1alpha1.CatalogService");
+assert.equal(typeof c.models.diagnostics.export, "function");
+assert.equal(typeof c.activities.execution, "function");
+assert.equal(typeof c.tableSnapshots.history, "function");
+assert.equal(typeof c.licensing.workloads, "function");
 assert.equal(typeof c.lifecycle.updatePredictionQuery, "function");
 assert.equal(typeof c.lifecycle.deleteSourceConnection, "function");
 assert.equal(typeof c.lifecycle.deleteTrainingStudyWithChildren, "function");
@@ -22,7 +26,7 @@ assert.equal(typeof c.connections.inspect, "function");
 assert.equal(typeof c.previewSnapshotPreparation, "function");
 JS
 cat > smoke.ts <<'TS'
-import { Client, WatchEventType, type WatchEvent, type LogTarget, type DeletionReview, type DeleteResourceResponse } from "@prokrust-ai/sdk";
+import { Client, LicenseReportScope, WatchEventType, type WatchEvent, type LogTarget, type DeletionReview, type DeleteResourceResponse } from "@prokrust-ai/sdk";
 import type { Resource } from "@prokrust-ai/sdk/v1alpha1";
 declare const client: Client;
 const providers = await client.listConnectorProviders();
@@ -49,6 +53,20 @@ const scores = await client.predictions.get("scores");
 for await (const entry of client.predictions.files(scores)) {
   const file: Uint8Array = await client.predictions.download(scores, entry);
 }
+const model = await client.models.get("model");
+const { attemptUid, revision } = await client.models.diagnostics.summary(model);
+const data: string = (await client.models.diagnostics.export(model, { attemptUid, expectedRevision: revision })).jsonl;
+const root = (await client.activities.list()).roots[0].resourceRef;
+if (root) await client.activities.get(root);
+const history = await client.tableSnapshots.history({ parentName: "input", pageSize: 25 });
+const rows: bigint | undefined = (await client.tableSnapshots.profile(history.resources[0])).rowCount;
+const scope = LicenseReportScope.INSTALLATION;
+const { snapshotId } = await client.licensing.status({ scope });
+await client.licensing.workloads({ scope, expectedSnapshotId: snapshotId });
+// @ts-expect-error A detailed query needs an exact attempt.
+await client.training.diagnostics.events(run, { limit: 5 });
+// @ts-expect-error Snapshot history has exactly one selection.
+await client.graphSnapshots.history({parentName: "g", orphanedOnly: true});
 const api = client.lifecycle;
 const updated = await api.setResourceTitle("TrainingRun", run, "");
 const canceled: Resource = await api.cancelTrainingRun(updated);

@@ -17,8 +17,8 @@ test("catalog uses HTTPS, a fresh projected KSA token per page and opaque cursor
   const { client, check } = await mock(
     t,
     [
-      [200, { resources: [{ name: "a" }], nextPageToken: "abc/+=" }],
-      [200, { resources: [{ name: "b", resourceVersion: "0007" }] }],
+      [200, { resources: [{ ...run, name: "a" }], nextPageToken: "abc/+=" }],
+      [200, { resources: [{ ...scores, name: "b", resourceVersion: "0007" }] }],
       [200, { name: "events" }],
       [200, { guidance: "ready" }],
       [200, { providers: [{ id: "provider", enabled: true }] }],

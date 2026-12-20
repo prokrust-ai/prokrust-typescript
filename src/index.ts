@@ -9,11 +9,16 @@ import {
 import { createConnectTransport } from "@connectrpc/connect-node";
 import type { JsonObject } from "@bufbuild/protobuf";
 import { streamMethods, duration } from "./streams.js";
+import { catalogReads } from "./catalog.js";
+import { diagnostics, modelProvenance } from "./diagnostics.js";
+import { licensing } from "./licensing.js";
+import { checkResources, uint } from "./pages.js";
 import { lifecycle } from "./lifecycle.js";
 import { connections } from "./connections.js";
 import { validateSpec, required } from "./spec.js";
 import {
   CatalogService,
+  LicensingService,
   PredictionService,
   TrainingService,
   ProviderCatalogService,
@@ -25,6 +30,11 @@ import {
 export { Code, ConnectError } from "@connectrpc/connect";
 export type { Resource, ArtifactFile };
 export {
+  ActivityEdgeKind,
+  LicenseReportScope,
+  LicenseReportState,
+  LicenseReportConditionKind,
+  LicenseWorkloadClass,
   CancellationDisposition,
   type DeleteResourceResponse,
   WatchEventType,
@@ -39,6 +49,14 @@ export type {
   SnapshotRetry,
   PreparationRetry,
 } from "./lifecycle.js";
+export type { ActivityRef, HistoryOptions } from "./catalog.js";
+export type {
+  SummaryOptions,
+  DiagnosticPageOptions,
+  MetricOptions,
+} from "./diagnostics.js";
+export type { LicenseOptions } from "./licensing.js";
+export type { PageOptions } from "./pages.js";
 export type { WatchEvent, LogOptions } from "./streams.js";
 export type {
   ConnectionType,
@@ -133,13 +151,12 @@ function pager(namespace: string, list: List) {
   return async function* (
     options: RequestOptions & { pageSize?: number } = {},
   ) {
+    const pageSize = uint(options.pageSize ?? 0, "pageSize", 500);
     const seen = new Set<string>();
     let pageToken = "";
     do {
-      const result = await list(
-        { namespace, pageToken, pageSize: options.pageSize ?? 0 },
-        options,
-      );
+      const result = await list({ namespace, pageToken, pageSize }, options);
+      checkResources(namespace, result.resources);
       yield* result.resources;
       pageToken = result.nextPageToken;
       if (pageToken && seen.has(pageToken))
@@ -151,6 +168,14 @@ function pager(namespace: string, list: List) {
 
 /** A namespace-scoped Node.js client. Every RPC reads the current KSA token. */
 export class Client {
+  readonly artifactStore;
+  readonly ballistaCluster;
+  readonly prokrustPolicy;
+  readonly activities;
+  readonly licensing;
+  readonly models;
+  readonly listPredictionQueries;
+  readonly listSnapshotPreparations;
   readonly snapshotBuilds;
   readonly tableSnapshots;
   readonly graphSnapshots;
@@ -225,6 +250,27 @@ export class Client {
           throw new RunError("Unexpected resource identity", resource);
         return resource;
       };
+    const get =
+      (read: typeof catalog.getGraph) =>
+      async (name: string, opts?: RequestOptions) => {
+        required(name, "Resource name");
+        const resource = await read({ namespace, name }, opts);
+        if (
+          !resource.uid.trim() ||
+          resource.namespace !== namespace ||
+          resource.name !== name
+        )
+          throw new RunError("Unexpected resource identity", resource);
+        return resource;
+      };
+    const singleton = (
+      submit: typeof catalog.createArtifactStore,
+      read: typeof catalog.getArtifactStore,
+    ) => ({
+      get: (opts?: RequestOptions) => get(read)("default", opts),
+      create: (spec: JsonObject, opts?: RequestOptions) =>
+        create(submit)("default", spec, opts),
+    });
     const waiter =
       (get: typeof training.getTrainingRun) =>
       async (run: Run, opts: WaitOptions = {}): Promise<Resource> => {
@@ -264,6 +310,30 @@ export class Client {
           await sleep(interval, undefined, { signal });
         }
       };
+    this.licensing = licensing(
+      namespace,
+      createClient(LicensingService, transport),
+    );
+    this.artifactStore = singleton(
+      catalog.createArtifactStore,
+      catalog.getArtifactStore,
+    );
+    this.ballistaCluster = singleton(
+      catalog.createBallistaCluster,
+      catalog.getBallistaCluster,
+    );
+    this.prokrustPolicy = singleton(
+      catalog.createProkrustPolicy,
+      catalog.getProkrustPolicy,
+    );
+    this.listPredictionQueries = pager(
+      namespace,
+      catalog.listPredictionQueries,
+    );
+    this.listSnapshotPreparations = pager(
+      namespace,
+      catalog.listSnapshotPreparations,
+    );
     this.getNamespaceSetup = (opts?: RequestOptions) =>
       catalog.getNamespaceSetup({ namespace }, opts);
     this.listConnectorProviders = (opts?: RequestOptions) =>
@@ -276,17 +346,8 @@ export class Client {
     this.connections = connections(namespace, providers);
     this.graphs = {
       create: create(catalog.createGraph),
-      get: async (name: string, opts?: RequestOptions) => {
-        required(name, "Graph name");
-        const graph = await catalog.getGraph({ namespace, name }, opts);
-        if (
-          !graph.uid.trim() ||
-          graph.namespace !== namespace ||
-          graph.name !== name
-        )
-          throw new RunError("Unexpected graph identity", graph);
-        return graph;
-      },
+      get: get(catalog.getGraph),
+      list: pager(namespace, catalog.listGraphs),
     };
     this.createPredictionQuery = create(catalog.createPredictionQuery);
     this.previewSnapshotPreparation = create(
@@ -305,11 +366,52 @@ export class Client {
       ref,
       options.timeoutMs,
     );
-    this.trainingStudies = { watch: watch(training.watchTrainingStudy) };
+    const { activities, history, tableReports } = catalogReads(
+      namespace,
+      ref,
+      catalog,
+    );
+    this.activities = activities;
+    this.models = {
+      get: get(training.getModel),
+      list: pager(namespace, training.listModels),
+      diagnostics: diagnostics("Model", ref, training),
+      report: async (
+        model: ResourceIdentity & Partial<Pick<Resource, "spec">>,
+        opts?: RequestOptions,
+      ) => {
+        const provenance = modelProvenance(model);
+        const report = await training.getModelReport(ref(model), opts);
+        if (
+          !report.trainingRunUid.trim() ||
+          !report.reportJson ||
+          (provenance.producer !== undefined &&
+            provenance.producer !== report.trainingRunUid) ||
+          (provenance.manifest !== undefined &&
+            provenance.manifest !== report.manifestDigest) ||
+          (provenance.report !== undefined &&
+            provenance.report !== report.reportDigest)
+        )
+          throw new Error("Model report provenance mismatch");
+        return report;
+      },
+    };
+    this.trainingStudies = {
+      create: create(training.createTrainingStudy),
+      get: get(training.getTrainingStudy),
+      list: pager(namespace, training.listTrainingStudies),
+      watch: watch(training.watchTrainingStudy),
+    };
     this.inferenceEndpoints = {
+      create: create(prediction.createInferenceEndpoint),
+      get: get(prediction.getInferenceEndpoint),
+      list: pager(namespace, prediction.listInferenceEndpoints),
       watch: watch(prediction.watchInferenceEndpoint),
     };
     this.snapshotBuilds = {
+      create: create(catalog.createSnapshotBuild),
+      get: get(catalog.getSnapshotBuild),
+      list: pager(namespace, catalog.listSnapshotBuilds),
       watch: watch(catalog.watchSnapshotBuild),
       ...logging(
         catalog.listSnapshotBuildLogTargets,
@@ -317,6 +419,11 @@ export class Client {
       ),
     };
     this.tableSnapshots = {
+      create: create(catalog.createTableSnapshot),
+      get: get(catalog.getTableSnapshot),
+      list: pager(namespace, catalog.listTableSnapshots),
+      history: history("TableSnapshot"),
+      ...tableReports,
       watch: watch(catalog.watchTableSnapshot),
       ...logging(
         catalog.listTableSnapshotLogTargets,
@@ -325,9 +432,14 @@ export class Client {
       ...artifacts(
         catalog.listTableSnapshotFiles,
         catalog.downloadTableSnapshotFile,
+        catalog.previewTableSnapshot,
       ),
     };
     this.graphSnapshots = {
+      create: create(catalog.createGraphSnapshot),
+      get: get(catalog.getGraphSnapshot),
+      list: pager(namespace, catalog.listGraphSnapshots),
+      history: history("GraphSnapshot"),
       watch: watch(catalog.watchGraphSnapshot),
       ...logging(
         catalog.listGraphSnapshotLogTargets,
@@ -335,6 +447,7 @@ export class Client {
       ),
     };
     this.training = {
+      diagnostics: diagnostics("TrainingRun", ref, training),
       watch: watch(training.watchTrainingRun),
       ...logging(
         training.listTrainingRunLogTargets,
@@ -367,41 +480,8 @@ export class Client {
       ...artifacts(
         prediction.listPredictionRunFiles,
         prediction.downloadPredictionRunFile,
+        prediction.previewPredictionRun,
       ),
-      preview: async (
-        run: Run,
-        entry: PublishedFile,
-        opts: RequestOptions & {
-          rowLimit?: number;
-          rowOffset?: bigint;
-          maxBytes?: number;
-        } = {},
-      ) => {
-        const {
-          manifestDigest,
-          file: { index },
-        } = entry;
-        if (!manifestDigest) throw new Error("Missing manifest digest");
-        const result = await prediction.previewPredictionRun(
-          {
-            ...ref(run),
-            manifestDigest,
-            fileIndex: index,
-            rowLimit: opts.rowLimit ?? 5,
-            rowOffset: opts.rowOffset ?? 0n,
-            maxBytes: opts.maxBytes ?? 0,
-          },
-          opts,
-        );
-        if (
-          result.manifestDigest !== manifestDigest ||
-          result.file?.index !== index
-        )
-          throw new Error("Preview identity mismatch");
-        if (result.hasMore && result.nextRowOffset <= (opts.rowOffset ?? 0n))
-          throw new Error("Preview offset did not advance");
-        return result;
-      },
     };
   }
 }

@@ -106,7 +106,14 @@ export async function mock(
       assert.equal(request.body.readUInt32BE(1), request.body.length - 5);
     }
     const body = JSON.parse(request.body.subarray(streaming ? 5 : 0));
-    assert.equal(body.namespace, "lab");
+    if (!method.startsWith("LicensingService/"))
+      assert.equal(
+        body.namespace ??
+          body.scope?.namespace ??
+          body.rootRef?.namespace ??
+          body.ownerRef?.namespace,
+        "lab",
+      );
     return body;
   };
   return { client, options, calls, check };
