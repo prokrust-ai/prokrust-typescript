@@ -1,8 +1,9 @@
-import type { JsonObject, JsonValue } from "@bufbuild/protobuf";
+import type { ModelMap, SpecName, RetryResources } from "./models/types.js";
+import type { JsonValue } from "@bufbuild/protobuf";
 import type { Client as RpcClient } from "@connectrpc/connect";
 import { registered, type ConnectionType } from "./connections.js";
 import type { RequestOptions, ResourceIdentity } from "./index.js";
-import { required, validateSpec } from "./spec.js";
+import { required, validateSpec, checkedModel } from "./spec.js";
 import {
   CancellationDisposition,
   type BuildAttemptReference,
@@ -51,7 +52,7 @@ export type DeletionReview = Frozen<
 >;
 export type SnapshotRetry = {
   requestId: string;
-  resources?: JsonObject;
+  resources?: RetryResources;
   placementTemplateRef?: { name: string };
 };
 export type PreparationRetry = {
@@ -61,7 +62,7 @@ export type PreparationRetry = {
     BuildAttemptReference,
     "name" | "uid" | "ordinal"
   >[];
-  resourceOverrides?: Record<string, JsonObject>;
+  resourceOverrides?: Record<string, RetryResources>;
 };
 
 function checked(id: ResourceIdentity, resource?: Resource) {
@@ -189,7 +190,7 @@ function retryCommand(command: PreparationRetry) {
   validateSpec(resourceOverrides);
   for (const [step, spec] of Object.entries(resourceOverrides)) {
     required(step, "Preparation step");
-    validateSpec(spec);
+    checkedModel("RetryResources", spec);
   }
   return { commandId, sequence, failedBuildRefs: refs, resourceOverrides };
 }
@@ -210,16 +211,16 @@ export function lifecycle(
     };
   }
   const update =
-    (method: Catalog["updateTable"]) =>
+    <K extends SpecName>(kind: K, method: Catalog["updateTable"]) =>
     async (
       owner: VersionedResource,
-      spec: JsonObject,
+      spec: ModelMap[K],
       opts?: RequestOptions,
     ) => {
       const id = versioned(owner);
       return checked(
         id,
-        await method({ ...id, spec: validateSpec(spec) }, opts),
+        await method({ ...id, spec: checkedModel(kind, spec) }, opts),
       );
     };
   const cancel =
@@ -251,12 +252,24 @@ export function lifecycle(
     return { id, intent };
   }
   return {
-    updateTable: update(catalog.updateTable),
-    updateGraph: update(catalog.updateGraph),
-    updatePredictionQuery: update(catalog.updatePredictionQuery),
-    updateBallistaCluster: update(catalog.updateBallistaCluster),
-    updateProkrustPolicy: update(catalog.updateProkrustPolicy),
-    updateInferenceEndpoint: update(prediction.updateInferenceEndpoint),
+    updateTable: update("TableSpec", catalog.updateTable),
+    updateGraph: update("GraphSpec", catalog.updateGraph),
+    updatePredictionQuery: update(
+      "PredictionQuerySpec",
+      catalog.updatePredictionQuery,
+    ),
+    updateBallistaCluster: update(
+      "BallistaClusterSpec",
+      catalog.updateBallistaCluster,
+    ),
+    updateProkrustPolicy: update(
+      "ProkrustPolicySpec",
+      catalog.updateProkrustPolicy,
+    ),
+    updateInferenceEndpoint: update(
+      "InferenceEndpointSpec",
+      prediction.updateInferenceEndpoint,
+    ),
 
     async setResourceTitle(
       kind: TitleKind,
@@ -322,7 +335,9 @@ export function lifecycle(
           kind,
           requestId,
           resources:
-            resources === undefined ? undefined : validateSpec(resources),
+            resources === undefined
+              ? undefined
+              : checkedModel("RetryResources", resources),
           placementTemplateRef:
             placementTemplateRef === undefined
               ? undefined

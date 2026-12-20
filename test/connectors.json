@@ -1,0 +1,86 @@
+{
+  "SyntheticConnectionSpec": {
+    "seed": 42,
+    "partitions": 2,
+    "rowsPerPartition": 64
+  },
+  "SyntheticSelector": {
+    "dataset": "events"
+  },
+  "S3ConnectionSpec": {
+    "bucket": "events-bucket",
+    "bucketOwner": "123456789012",
+    "region": "us-east-1",
+    "expectedPrincipalArn": "arn:aws:iam::123456789012:role/example-reader",
+    "credentialsSecretRef": {
+      "name": "source-reader"
+    },
+    "prefix": "events/"
+  },
+  "S3Selector": {
+    "kind": "object",
+    "path": "events/part.parquet"
+  },
+  "GCSConnectionSpec": {
+    "bucket": "events-bucket",
+    "bucketProjectNumber": "123456789",
+    "expectedServiceAccountEmail": "reader@example-project.iam.gserviceaccount.com",
+    "authMode": "impersonation",
+    "prefix": "events/"
+  },
+  "GCSSelector": {
+    "kind": "prefix",
+    "path": "events/"
+  },
+  "BigQueryConnectionSpec": {
+    "billingProject": "example-project",
+    "project": "example-project",
+    "location": "us",
+    "expectedServiceAccountEmail": "reader@example-project.iam.gserviceaccount.com",
+    "datasets": [
+      "events"
+    ],
+    "authMode": "impersonation"
+  },
+  "BigQuerySelector": {
+    "kind": "table",
+    "dataset": "events",
+    "table": "readings"
+  },
+  "IcebergConnectionSpec": {
+    "storage": {
+      "backend": "s3",
+      "bucket": "events-bucket",
+      "prefix": "events/",
+      "expectedPrincipal": "arn:aws:iam::123456789012:role/example-reader",
+      "region": "us-east-1"
+    },
+    "metadataPath": "metadata/table.json",
+    "credentialsSecretRef": {
+      "name": "source-reader"
+    }
+  },
+  "IcebergSelector": {
+    "namespace": [
+      "sales"
+    ],
+    "table": "events"
+  },
+  "PaimonConnectionSpec": {
+    "storage": {
+      "backend": "s3",
+      "bucket": "events-bucket",
+      "prefix": "events/",
+      "expectedPrincipal": "arn:aws:iam::123456789012:role/example-reader",
+      "region": "us-east-1"
+    },
+    "warehousePath": "warehouse",
+    "credentialsSecretRef": {
+      "name": "source-reader"
+    }
+  },
+  "PaimonSelector": {
+    "database": "sales",
+    "table": "events"
+  }
+}

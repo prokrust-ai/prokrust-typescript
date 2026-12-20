@@ -2,7 +2,15 @@ import type { JsonObject, JsonValue } from "@bufbuild/protobuf";
 import { base64Decode } from "@bufbuild/protobuf/wire";
 import type { Client } from "@connectrpc/connect";
 import type { RequestOptions, ResourceIdentity } from "./index.js";
-import { required, validateSpec } from "./spec.js";
+import {
+  descriptors,
+  type ConnectorKind,
+  type ConnectorSpecs,
+  type ConnectorType,
+  type Selector,
+  type SelectorConfigs,
+} from "./models/types.js";
+import { required, checkedModel } from "./spec.js";
 import type {
   ConnectionType as RegisteredType,
   ProviderCatalogService,
@@ -12,25 +20,22 @@ import type {
 type ConnectionIdentity = ResourceIdentity &
   Partial<Pick<Resource, "deletionTimestamp">>;
 export type ConnectionType = Pick<RegisteredType, "apiVersion" | "kind">;
-export type Selector = {
-  schemaVersion: string;
-  config: JsonObject | Uint8Array;
-};
-export type SourceEntry = {
+export type SourceEntry<K extends ConnectorKind = ConnectorKind> = {
   displayName: string;
   category: string;
   selectable: boolean;
   canBrowseChildren?: boolean;
-  selector?: Selector;
+  selector?: Selector<K>;
 };
 
 const selectorLimit = 64 * 1024;
 const specLimit = 256 * 1024;
-export type BrowseOptions = RequestOptions & {
-  parent?: Selector;
-  pageSize?: number;
-  pageToken?: Uint8Array;
-};
+export type BrowseOptions<K extends ConnectorKind = ConnectorKind> =
+  RequestOptions & {
+    parent?: Selector<K>;
+    pageSize?: number;
+    pageToken?: Uint8Array;
+  };
 
 export function registered(type: ConnectionType) {
   return {
@@ -52,30 +57,43 @@ function objectFromBytes(bytes: Uint8Array): JsonObject {
   throw new TypeError("Expected a UTF-8 JSON object");
 }
 
-function encode(value: JsonObject | Uint8Array, limit: number) {
-  const bytes =
-    value instanceof Uint8Array
-      ? value
-      : new TextEncoder().encode(JSON.stringify(validateSpec(value)));
+function descriptor<K extends ConnectorKind>(type: ConnectorType<K>) {
+  if (
+    !Object.hasOwn(descriptors, type?.kind) ||
+    type.apiVersion !== descriptors[type.kind].apiVersion
+  )
+    throw new TypeError("Unsupported connection kind or API version");
+  return descriptors[type.kind];
+}
+
+function encode(value: JsonObject, limit: number) {
+  const bytes = new TextEncoder().encode(JSON.stringify(value));
   if (bytes.byteLength > limit)
     throw new RangeError("Connector JSON exceeds " + limit + " bytes");
-  if (value instanceof Uint8Array) {
-    // Validate the envelope but preserve the original bytes, including large numbers.
-    objectFromBytes(value);
-    return new Uint8Array(value);
-  }
   return bytes;
 }
 
-function selector(value: Selector) {
+function selector<K extends ConnectorKind>(
+  type: ConnectorType<K>,
+  value: Selector<K>,
+) {
+  const schema = descriptor(type);
+  if (value?.schemaVersion !== schema.schemaVersion)
+    throw new TypeError("Unsupported selector schema version");
   return {
-    schemaVersion: required(value?.schemaVersion, "Selector schema version"),
-    configJson: encode(value.config, selectorLimit),
+    schemaVersion: schema.schemaVersion,
+    configJson: encode(
+      checkedModel(schema.selector, value.config),
+      selectorLimit,
+    ),
   };
 }
 
 // The connector response carries canonicalJson. Control requests call it configJson.
-function entry(value: JsonValue): SourceEntry {
+function entry<K extends ConnectorKind>(
+  type: ConnectorType<K>,
+  value: JsonValue,
+): SourceEntry<K> {
   if (!value || typeof value !== "object" || Array.isArray(value))
     throw new Error("Invalid source entry");
   const {
@@ -92,7 +110,7 @@ function entry(value: JsonValue): SourceEntry {
     (canBrowseChildren !== undefined && typeof canBrowseChildren !== "boolean")
   )
     throw new Error("Invalid source entry");
-  const item: SourceEntry = {
+  const item: SourceEntry<K> = {
     displayName,
     category,
     selectable,
@@ -109,8 +127,21 @@ function entry(value: JsonValue): SourceEntry {
     )
       throw new Error("Invalid source selector");
     const config = base64Decode(selector.canonicalJson);
-    objectFromBytes(config);
-    item.selector = { schemaVersion: selector.schemaVersion, config };
+    const schema = descriptor(type);
+    if (
+      config.byteLength > selectorLimit ||
+      selector.schemaVersion !== schema.schemaVersion
+    )
+      throw new Error("Invalid source selector size or version");
+    item.selector = {
+      schemaVersion: schema.schemaVersion,
+      config: checkedModel(
+        schema.selector,
+        objectFromBytes(config),
+      ) as SelectorConfigs[K],
+    };
+  } else if (selectable || canBrowseChildren) {
+    throw new Error("Missing source selector");
   }
   return item;
 }
@@ -149,10 +180,10 @@ export function connections(
   }
 
   return {
-    async create(
-      type: ConnectionType,
+    async create<K extends ConnectorKind>(
+      type: ConnectorType<K>,
       name: string,
-      spec: JsonObject | Uint8Array,
+      spec: ConnectorSpecs[NoInfer<K>],
       opts?: RequestOptions,
     ) {
       required(name, "Connection name");
@@ -161,7 +192,10 @@ export function connections(
           namespace,
           name,
           type: registered(type),
-          specJson: encode(spec, specLimit),
+          specJson: encode(
+            checkedModel(descriptor(type).spec, spec),
+            specLimit,
+          ),
         },
         opts,
       );
@@ -219,11 +253,12 @@ export function connections(
     },
 
     /** One provider page. Reuse the same connection, parent and size for the next token. */
-    async browse(
-      type: ConnectionType,
+    async browse<K extends ConnectorKind>(
+      type: ConnectorType<K>,
       resource: ConnectionIdentity,
-      opts: BrowseOptions = {},
+      opts: BrowseOptions<NoInfer<K>> = {},
     ) {
+      descriptor(type);
       const { parent, pageToken, pageSize = 0, ...call } = opts;
       if (pageToken !== undefined && !(pageToken instanceof Uint8Array))
         throw new TypeError("Page token must be bytes");
@@ -233,7 +268,7 @@ export function connections(
         {
           namespace,
           connection: identity(type, resource),
-          parent: parent === undefined ? undefined : selector(parent),
+          parent: parent === undefined ? undefined : selector(type, parent),
           pageSize: size(pageSize, 1000),
           pageToken,
         },
@@ -253,20 +288,24 @@ export function connections(
         Buffer.from(nextPageToken).equals(pageToken)
       )
         throw new Error("Repeated browse page token");
-      return { responseJson, entries: entries.map(entry), nextPageToken };
+      return {
+        responseJson,
+        entries: entries.map((value) => entry(type, value)),
+        nextPageToken,
+      };
     },
 
-    async inspect(
-      type: ConnectionType,
+    async inspect<K extends ConnectorKind>(
+      type: ConnectorType<K>,
       resource: ConnectionIdentity,
-      source: Selector,
+      source: Selector<NoInfer<K>>,
       opts?: RequestOptions,
     ) {
       return api.inspectConnectorSource(
         {
           namespace,
           connection: identity(type, resource),
-          selector: selector(source),
+          selector: selector(type, source),
         },
         opts,
       );
