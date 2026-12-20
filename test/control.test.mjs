@@ -698,3 +698,25 @@ test("Synthetic example discovers the connection type and submits exactly the pr
   assert.deepEqual(catalog(12, "CreateSnapshotPreparation"), preview);
   assert.equal(catalog(13, "GetSnapshotPreparation").name, result.name);
 });
+
+test("discovery rejects deleting connections, oversized continuations and stalled provider pages", async (t) => {
+  const { client } = await mock(t, [
+    [200, { continueToken: "日".repeat(1366) }],
+    [200, { responseJson: base64('{"nextPageToken":"AP8="}') }],
+  ]);
+  const api = client.connections;
+  const deleting = { ...connection, deletionTimestamp: "2026-01-01T00:00:00Z" };
+  await assert.rejects(api.probe(connectionType, deleting), /deleted/);
+  await assert.rejects(api.browse(connectionType, deleting), /deleted/);
+  await assert.rejects(
+    api.inspect(connectionType, deleting, { schemaVersion: "v1", config: {} }),
+    /deleted/,
+  );
+  await assert.rejects(Array.fromAsync(api.list(connectionType)), /4096/);
+  await assert.rejects(
+    api.browse(connectionType, connection, {
+      pageToken: Uint8Array.of(0, 255),
+    }),
+    /Repeated/,
+  );
+});

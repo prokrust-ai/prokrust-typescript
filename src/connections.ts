@@ -9,6 +9,8 @@ import type {
   Resource,
 } from "./v1alpha1.js";
 
+type ConnectionIdentity = ResourceIdentity &
+  Partial<Pick<Resource, "deletionTimestamp">>;
 export type ConnectionType = Pick<RegisteredType, "apiVersion" | "kind">;
 export type Selector = {
   schemaVersion: string;
@@ -123,7 +125,9 @@ export function connections(
   namespace: string,
   api: Client<typeof ProviderCatalogService>,
 ) {
-  function identity(type: ConnectionType, resource: ResourceIdentity) {
+  function identity(type: ConnectionType, resource: ConnectionIdentity) {
+    if (resource.deletionTimestamp)
+      throw new Error("Connection is being deleted");
     if (resource.namespace !== namespace)
       throw new Error("Connection belongs to a different namespace");
     return {
@@ -194,6 +198,8 @@ export function connections(
           opts,
         );
         continueToken = page.continueToken;
+        if (Buffer.byteLength(continueToken) > 4096)
+          throw new RangeError("Connection continuation exceeds 4096 bytes");
         if (continueToken && seen.has(continueToken))
           throw new Error("Repeated connection page token");
         seen.add(continueToken);
@@ -203,7 +209,7 @@ export function connections(
 
     async probe(
       type: ConnectionType,
-      resource: ResourceIdentity,
+      resource: ConnectionIdentity,
       opts?: RequestOptions,
     ) {
       return api.probeSourceConnection(
@@ -215,7 +221,7 @@ export function connections(
     /** One provider page. Reuse the same connection, parent and size for the next token. */
     async browse(
       type: ConnectionType,
-      resource: ResourceIdentity,
+      resource: ConnectionIdentity,
       opts: BrowseOptions = {},
     ) {
       const { parent, pageToken, pageSize = 0, ...call } = opts;
@@ -239,12 +245,20 @@ export function connections(
       if (token !== undefined && typeof token !== "string")
         throw new Error("Invalid browse page token");
       const nextPageToken = base64Decode(token ?? "");
+      if (nextPageToken.length > selectorLimit)
+        throw new RangeError("Page token exceeds 64 KiB");
+      if (
+        nextPageToken.length &&
+        pageToken &&
+        Buffer.from(nextPageToken).equals(pageToken)
+      )
+        throw new Error("Repeated browse page token");
       return { responseJson, entries: entries.map(entry), nextPageToken };
     },
 
     async inspect(
       type: ConnectionType,
-      resource: ResourceIdentity,
+      resource: ConnectionIdentity,
       source: Selector,
       opts?: RequestOptions,
     ) {
