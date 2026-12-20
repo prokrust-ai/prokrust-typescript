@@ -60,7 +60,40 @@ The shared workflow checks the merge and tags its second parent, the reviewed
 main commit. The first version is `v0.1.0-rc.1` or `v0.1.0`. Subsequent
 promotions follow the [shared version rules](https://github.com/prokrust-ai/github-workflows).
 
-The initial workflow pin tracks [control SDK support](https://github.com/prokrust-ai/github-workflows/pull/12).
-Before the first promotion, switch to the reviewed release of those workflows
-and complete release App and identity federation enrollment.
-The tag workflow creates a GitHub Release. Registry publication is separate.
+[Shared workflows v1.2.0](https://github.com/prokrust-ai/github-workflows/tree/v1.2.0)
+verify the protected App tag and create the GitHub Release. The local
+[publication workflow](.github/workflows/publish.yml) checks the release
+channel and prepares the package from that exact commit. Its read-only
+build and consumer jobs have no registry credentials.
+
+### First npm publication
+
+Confirm ownership of the `@prokrust-ai` scope and public publishing access.
+The first run stops at registry lookup after uploading the checked tarball
+as a workflow artifact. Download the artifact for the verified release,
+unzip it and compare its SHA-512 integrity with the package job. Use the
+owner's local npm login with 2FA for this first upload.
+
+```sh
+file=prokrust-ai-sdk-0.1.0-rc.1.tgz
+printf 'sha512-'
+openssl dgst -sha512 -binary "$file" | openssl base64 -A
+echo
+npm publish "./$file" --ignore-scripts --access public --tag next
+```
+
+Use `next` for a release candidate. For a first stable release, use the
+matching stable tarball and `--tag latest`. Verify the channels with
+`npm view @prokrust-ai/sdk dist-tags`. Never assign `latest` to a candidate.
+
+In the npm package settings, add a [trusted GitHub Actions publisher](https://docs.npmjs.com/trusted-publishers/)
+for `prokrust-ai/prokrust-typescript`, workflow `publish.yml`, protected
+environment `npm`. Subsequent runs publish the tested tarball using GitHub
+OIDC and provenance on a GitHub-hosted runner. No npm token is needed.
+An independent job checks the exact integrity and channel, installs the
+registry package and tests JavaScript and strict TypeScript imports.
+
+After bootstrap or an uncertain result, rerun **all jobs** for the original
+tag. Matching bytes and channel skip upload. Stop on an unexpected checksum,
+a newer release on the channel or an incorrect dist-tag. Review the registry
+before any corrective action. Never overwrite a version or move a Git tag.
