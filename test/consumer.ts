@@ -130,3 +130,26 @@ review.queryCascade!.children.pop();
 await api.setResourceTitle("Model", run);
 // @ts-expect-error Destructive actions require a version from a read.
 await api.deleteModel({ namespace: "lab", name: "m", uid: "model-uid" });
+
+// Connector constants infer the corresponding spec and selector.
+const github = await client.connections.create(connectors.github, "retail", {
+  repository: "prokrust-ai/datasets",
+  commit: "e78434217f72860a6c3c2ba698de0693d5b42c9a",
+  files: [
+    {
+      path: "uci-retail/v1/customers.parquet",
+      bytes: 68691,
+      sha256:
+        "67b73d2605c5737b04d4c9a78683004bfecd404265f89ac00ad5f82392a45201",
+    },
+  ],
+});
+await client.connections.inspect(connectors.github, github, {
+  schemaVersion: "v1",
+  config: { path: "uci-retail/v1/customers.parquet" },
+});
+await client.connections.inspect(connectors.github, github, {
+  schemaVersion: "v1",
+  // @ts-expect-error SQL table selectors cannot select a GitHub file.
+  config: { kind: "table", schema: "retail", table: "customers" },
+});

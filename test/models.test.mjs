@@ -83,6 +83,42 @@ test("schemas reject invalid fields, provider combinations and selector versions
     ),
     /API version/,
   );
+  for (const [type, patch] of [
+    [connectors.github, { host: "git.example.org" }],
+    [connectors.adls, { authMode: "federation" }],
+    [connectors.databricks, { authMode: "oauthM2M" }],
+    [connectors.postgres, { authMode: "other" }],
+    [connectors.redshift, { authMode: "iam" }],
+    [connectors.snowflake, { authMode: "token" }],
+  ]) {
+    await assert.rejects(
+      client.connections.create(type, "bad", {
+        ...configs[type.kind + "Spec"],
+        ...patch,
+      }),
+      new RegExp(type.kind + "Spec"),
+    );
+  }
+  for (const [type, config] of [
+    [connectors.postgres, { kind: "table", schema: "retail" }],
+    [
+      connectors.snowflake,
+      { kind: "schema", schema: "RETAIL", table: "ORDERS" },
+    ],
+    [connectors.github, { path: "../secret.csv" }],
+    [connectors.databricks, configs.GitHubSelector],
+  ]) {
+    await assert.rejects(
+      client.tables.create("bad", {
+        ...specs.TableSpec,
+        source: {
+          connectionRef: { ...type, name: "retail" },
+          selector: { schemaVersion: "v1", config },
+        },
+      }),
+      /TableSpec/,
+    );
+  }
   const table = structuredClone(specs.TableSpec);
   table.source.selector.config = configs.GCSSelector;
   await assert.rejects(client.tables.create("table", table), /TableSpec/);
@@ -110,7 +146,7 @@ const decode = (s) => JSON.parse(Buffer.from(s, "base64").toString("utf8"));
 
 test("every connector round-trips through creation, browsing, inspection and table source binding", async (t) => {
   const providers = Object.values(connectors);
-  assert.equal(providers.length, 6);
+  assert.equal(providers.length, 12);
   const source = (kind) => configs[kind.replace(/Connection$/, "Selector")];
   const replies = providers.flatMap(({ kind }) => [
     [200, { name: "fixture", namespace: "lab", uid: "conn" }],
@@ -137,6 +173,7 @@ test("every connector round-trips through creation, browsing, inspection and tab
   let i = 0;
   for (const type of providers) {
     const spec = configs[type.kind + "Spec"];
+    assert.deepEqual(readSpec(type.kind + "Spec", { spec }), spec);
     const connection = await client.connections.create(type, "fixture", spec);
     const submitted = check(
       i++,
