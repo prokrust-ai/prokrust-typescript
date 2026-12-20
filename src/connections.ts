@@ -32,7 +32,7 @@ export type BrowseOptions = RequestOptions & {
   pageToken?: Uint8Array;
 };
 
-function registered(type: ConnectionType) {
+export function registered(type: ConnectionType) {
   return {
     apiVersion: required(type?.apiVersion, "Connection API version"),
     kind: required(type?.kind, "Connection kind"),

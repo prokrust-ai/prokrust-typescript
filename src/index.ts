@@ -9,6 +9,7 @@ import {
 import { createConnectTransport } from "@connectrpc/connect-node";
 import type { JsonObject } from "@bufbuild/protobuf";
 import { streamMethods, duration } from "./streams.js";
+import { lifecycle } from "./lifecycle.js";
 import { connections } from "./connections.js";
 import { validateSpec, required } from "./spec.js";
 import {
@@ -24,10 +25,20 @@ import {
 export { Code, ConnectError } from "@connectrpc/connect";
 export type { Resource, ArtifactFile };
 export {
+  CancellationDisposition,
+  type DeleteResourceResponse,
   WatchEventType,
   type LogTarget,
   type StreamLogsResponse,
 } from "./v1alpha1.js";
+export type {
+  VersionedResource,
+  ReviewKind,
+  TitleKind,
+  DeletionReview,
+  SnapshotRetry,
+  PreparationRetry,
+} from "./lifecycle.js";
 export type { WatchEvent, LogOptions } from "./streams.js";
 export type {
   ConnectionType,
@@ -145,6 +156,7 @@ export class Client {
   readonly graphSnapshots;
   readonly trainingStudies;
   readonly inferenceEndpoints;
+  readonly lifecycle;
   readonly connections;
   readonly tables;
   readonly graphs;
@@ -260,6 +272,7 @@ export class Client {
       catalog.getPredictionQuery({ namespace, name }, opts);
     this.getSnapshotPreparation = (name: string, opts?: RequestOptions) =>
       catalog.getSnapshotPreparation({ namespace, name }, opts);
+    this.lifecycle = lifecycle(ref, catalog, training, prediction, providers);
     this.connections = connections(namespace, providers);
     this.graphs = {
       create: create(catalog.createGraph),

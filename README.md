@@ -183,6 +183,102 @@ end streams earlier. The [prediction example](examples/observe.mjs) accepts
 `watch RUN`, `logs RUN` or `download RUN INDEX PATH`. After building this checkout,
 run `node examples/observe.mjs logs event-scores` with the environment above.
 
+## Resource lifecycle
+
+These methods are available on `client.lifecycle` from this checkout. The
+published `0.1.0-rc.2` package predates them. Reuse the client above. Use a
+current read or watch event from the same workspace. For resources without
+a get helper, supply `{ namespace, name, uid, resourceVersion }` from current
+Kubernetes metadata. Keep the version as an opaque string.
+
+| Operation | Methods |
+| --- | --- |
+| Replace the full spec | `updateTable`, `updateGraph`, `updatePredictionQuery`, `updateBallistaCluster`, `updateProkrustPolicy`, `updateInferenceEndpoint` |
+| Change a title | `setResourceTitle(kind, resource, title)` |
+| Request cancellation | `cancelSnapshotBuild`, `cancelSnapshotPreparation`, `cancelTableSnapshot`, `cancelGraphSnapshot`, `cancelTrainingRun`, `cancelTrainingStudy`, `cancelPredictionRun` |
+| Request another attempt | `retrySnapshot`, `retrySnapshotPreparation` |
+| Inspect deletion | `reviewDeletion(kind, resource)` |
+| Delete catalog resources | `deleteTable`, `deleteGraph`, `deletePredictionQuery`, `deleteTableSnapshot`, `deleteGraphSnapshot`, `deleteSnapshotPreparation`, `deleteSnapshotBuild`, `deleteArtifactStore`, `deleteBallistaCluster`, `deleteProkrustPolicy` |
+| Delete training or prediction resources | `deleteTrainingRun`, `deleteTrainingStudy`, `deleteModel`, `deletePredictionRun`, `deleteInferenceEndpoint` |
+| Delete a registered connection | `deleteSourceConnection(type, resource)` using the provider's advertised type |
+| Also delete reviewed children | `deletePredictionQueryCascade(review, requestId)`, `deleteTrainingStudyWithChildren(review, requestId)` |
+
+### Updates and cancellation
+
+Updates replace the complete spec. Start with a fresh copy and preserve all
+fields you intend to keep. Titles take a single line of up to 120 characters.
+An explicit empty string clears a title. The SDK never automatically retries a
+write. On a conflict, reread the object and reconcile changes before submitting
+again. If the UID changed, the original object was replaced.
+
+```js
+const api = client.lifecycle;
+const table = await client.tables.get("events");
+const renamed = await api.setResourceTitle("Table", table, "Event history");
+// Use the returned version for the next change.
+await api.setResourceTitle("Table", renamed, "");
+```
+
+Use `await api.cancelTrainingRun(run)` to request cancellation. Follow the
+run until its controller reports a terminal state. Stopping a watch only
+closes the local request. For a build, `cancelSnapshotBuild(build)` returns
+both the resource and a `CancellationDisposition` of `REQUESTED`,
+`ALREADY_TERMINAL` or `TOO_LATE`.
+
+### Snapshot retries
+
+`retrySnapshot("TableSnapshot", snapshot, { requestId })` returns a
+SnapshotBuild for the pinned UID and request ID. GraphSnapshot works too.
+Use 8–64 lowercase ASCII letters, digits or hyphens. Optional `resources`
+and `placementTemplateRef: { name }` apply to that attempt.
+
+For a failed preparation, copy the exact failed build references for the
+selected steps. Check cleanup has finished. Supply the observed command sequence
+plus one as a `bigint`. Preserve the original request or command ID, sequence,
+references and settings for replay after an uncertain response. Start a
+different intent with a new ID.
+
+```js
+// Use a unique persisted commandId for this intent.
+await api.retrySnapshotPreparation(preparation, {
+  commandId,
+  sequence: BigInt(preparation.status.observedCommandSequence ?? 0) + 1n,
+  failedBuildRefs: [preparation.status.tables.events.lastBuildRef],
+  resourceOverrides: { events: { requests: { cpu: "2" } } },
+});
+```
+
+### Review before deletion
+
+Run `node examples/review.mjs predict-reading` after building. The
+[example](examples/review.mjs) reads the query and its deletion review without
+changing anything.
+
+```js
+const query = await client.getPredictionQuery("predict-reading");
+const review = await client.lifecycle.reviewDeletion("PredictionQuery", query);
+console.log(review.allowed, review.permissionsKnown, review.reason);
+console.table(review.queryCascade?.children ?? []);
+console.table(review.queryCascade?.blockers ?? []);
+```
+
+Check management, permissions, dependants, finalizers and retention before
+choosing an action. Ordinary `deletePredictionQuery(review.resource)` requires
+an empty query. Ordinary `deleteTrainingStudy(review.resource)` preserves
+its runs. Web API v0.41.0 [blocks BallistaCluster and InferenceEndpoint
+deletion](https://github.com/prokrust-ai/web-api/blob/v0.41.0/crates/web-api/src/deletion.rs#L632-L637)
+until it can drain those workloads.
+
+A [query cascade](https://github.com/prokrust-ai/web-api/blob/v0.41.0/README.md#delete-a-prediction-query)
+can cancel active work and remove all reviewed runs, studies and models.
+Its approval is independent of ordinary deletion. Study child removal
+requires permission for both the study and its exact TrainingRun inventory.
+Use the same client's immutable review only after inspecting every affected
+object and explicitly choosing child deletion. Keep the same 8–64 character
+request ID for the same intent. Changed inventory requires a new review.
+A successful response with `deletionRequested` acknowledges the request.
+Finalizers can delay removal.
+
 ## Development
 
 Use Node 24 LTS, npm, curl, jq, tar and OpenSSL. Run `npm ci`, then `scripts/check.sh` for code generation checks, TypeScript compilation, local HTTPS tests and a package dry run. Run `npm run generate` after updating [the schema pin](sdk.lock.json). The `@prokrust-ai/sdk/v1alpha1` export provides descriptors for all five control services. Eighteen legacy RPCs return unimplemented. Use the provider catalog for connections and source inspection, and the separate profile API for live table samples.
