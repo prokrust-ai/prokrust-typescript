@@ -404,3 +404,297 @@ test("token callback failures do not expose the underlying exception", async (t)
     (e) => !String(e).includes("sensitive callback detail"),
   );
 });
+
+const connectionType = {
+  apiVersion: "sources.example/v2",
+  kind: "ExternalConnection",
+};
+const connection = { namespace: "lab", name: "external", uid: "source-uid" };
+const base64 = (data) => Buffer.from(data).toString("base64");
+
+test("source connections keep JSON bytes and opaque cursors with fresh KSA credentials", async (t) => {
+  let seq = 0;
+  const raw = Buffer.from('{"seed":18446744073709551615,"label":"日"}');
+  const next = { ...connection, name: "other", uid: "source-2" };
+  const { client, check } = await mock(
+    t,
+    [
+      [200, connection],
+      [200, connection],
+      [200, { connections: [connection], continueToken: "opaque+/=" }],
+      [200, { connections: [next] }],
+      [200, { responseJson: base64('{"usable":true}') }],
+      [
+        200,
+        {
+          responseJson: base64(
+            JSON.stringify({
+              entries: [
+                {
+                  displayName: "Events",
+                  selectable: true,
+                  canBrowseChildren: false,
+                  selector: { schemaVersion: "v3", canonicalJson: base64(raw) },
+                },
+              ],
+              nextPageToken: "/wA=",
+            }),
+          ),
+        },
+      ],
+      [200, { responseJson: base64("{}") }],
+      [
+        200,
+        {
+          responseJson: base64(
+            '{"metadata":{"estimatedRows":"18446744073709551615"}}',
+          ),
+        },
+      ],
+    ],
+    { ksaToken: () => "token-" + ++seq },
+  );
+  const api = client.connections;
+  const created = await api.create(connectionType, connection.name, raw);
+  const current = await api.get(connectionType, created.name);
+  assert.equal(created.uid, current.uid);
+  assert.deepEqual(
+    (await Array.fromAsync(api.list(connectionType, { pageSize: 1 }))).map(
+      (x) => x.uid,
+    ),
+    [connection.uid, next.uid],
+  );
+  const source = { schemaVersion: "v3", config: { dataset: "events" } };
+  const probe = await api.probe(connectionType, current);
+  assert.equal(new TextDecoder().decode(probe.responseJson), '{"usable":true}');
+  const first = await api.browse(connectionType, current, {
+    pageSize: 77,
+    parent: source,
+  });
+  assert.deepEqual([...first.nextPageToken], [255, 0]);
+  const last = await api.browse(connectionType, current, {
+    parent: source,
+    pageToken: first.nextPageToken,
+    pageSize: 77,
+  });
+  assert.equal(last.nextPageToken.length, 0);
+  assert.equal(first.entries[0].canBrowseChildren, false);
+  assert.equal(first.entries[0].selectable, true);
+  const inspected = await api.inspect(
+    connectionType,
+    current,
+    first.entries[0].selector,
+  );
+  assert.equal(
+    new TextDecoder().decode(inspected.responseJson),
+    '{"metadata":{"estimatedRows":"18446744073709551615"}}',
+  );
+  const rpc = (n, method) =>
+    check(n, "ProviderCatalogService/" + method, "token-" + (n + 1));
+  const ref = { type: connectionType, name: connection.name };
+  assert.deepEqual(rpc(0, "CreateSourceConnection"), {
+    ...ref,
+    namespace: "lab",
+    specJson: base64(raw),
+  });
+  assert.deepEqual(rpc(1, "GetSourceConnection"), { ...ref, namespace: "lab" });
+  assert.deepEqual(rpc(2, "ListSourceConnections"), {
+    namespace: "lab",
+    type: connectionType,
+    pageSize: 1,
+  });
+  assert.equal(rpc(3, "ListSourceConnections").continueToken, "opaque+/=");
+  const id = { ...ref, uid: connection.uid };
+  assert.deepEqual(rpc(4, "ProbeSourceConnection").connection, id);
+  const browse = {
+    namespace: "lab",
+    connection: id,
+    pageSize: 77,
+    parent: {
+      schemaVersion: "v3",
+      configJson: base64(JSON.stringify(source.config)),
+    },
+  };
+  assert.deepEqual(rpc(5, "BrowseConnectorSources"), browse);
+  assert.deepEqual(rpc(6, "BrowseConnectorSources"), {
+    ...browse,
+    pageToken: "/wA=",
+  });
+  assert.deepEqual(rpc(7, "InspectConnectorSource"), {
+    namespace: "lab",
+    connection: id,
+    selector: { schemaVersion: "v3", configJson: base64(raw) },
+  });
+});
+
+test("connection inputs fail before sending malformed JSON, selectors or references", async (t) => {
+  const { client } = await mock(t, []);
+  const api = client.connections;
+  for (const spec of [
+    null,
+    [],
+    new Date(),
+    { bad: NaN },
+    { n: 2 ** 54 },
+    Buffer.from("[1]"),
+    Buffer.from([255]),
+    Buffer.from('{"credential":"redacted"'),
+  ]) {
+    await assert.rejects(
+      api.create(connectionType, "fixture", spec),
+      (e) => !e.message.includes("redacted"),
+    );
+  }
+  await assert.rejects(
+    api.get({ apiVersion: "", kind: "K" }, "test"),
+    /API version/,
+  );
+  await assert.rejects(
+    api.probe(connectionType, { ...connection, uid: "" }),
+    /UID/,
+  );
+  await assert.rejects(
+    api.browse(connectionType, { ...connection, namespace: "other" }),
+    /namespace/,
+  );
+  await assert.rejects(
+    api.inspect(connectionType, connection, { schemaVersion: "", config: {} }),
+    /schema version/,
+  );
+  await assert.rejects(
+    api.browse(connectionType, connection, { pageSize: 1001 }),
+    RangeError,
+  );
+  await assert.rejects(
+    api.browse(connectionType, connection, { pageToken: "bad" }),
+    /bytes/,
+  );
+  await assert.rejects(
+    Array.fromAsync(api.list(connectionType, { pageSize: 13 })),
+    RangeError,
+  );
+  await assert.rejects(
+    client.tables.create("bad", { value: Number.POSITIVE_INFINITY }),
+    RangeError,
+  );
+  await assert.rejects(client.createSnapshotPreparation("", {}), /name/);
+  await assert.rejects(
+    api.create(connectionType, "large", { v: "x".repeat(256 * 1024) }),
+    RangeError,
+  );
+  await assert.rejects(
+    api.browse(connectionType, connection, {
+      pageToken: new Uint8Array(65537),
+    }),
+    RangeError,
+  );
+  await assert.rejects(
+    api.inspect(connectionType, connection, {
+      schemaVersion: "v1",
+      config: { v: "x".repeat(65536) },
+    }),
+    RangeError,
+  );
+});
+
+test("rejects a repeated connection cursor, malformed browse response and mismatched resource identity", async (t) => {
+  const { client } = await mock(t, [
+    [200, { continueToken: "again" }],
+    [200, { continueToken: "again" }],
+    [200, { responseJson: base64('{"nextPageToken":4}') }],
+    [200, { ...connection, uid: "" }],
+    [200, { ...connection, namespace: "other" }],
+    [200, { ...connection, name: "wrong" }],
+    [200, { name: "preview", namespace: "other" }],
+    [200, { name: "preview", namespace: "lab" }],
+  ]);
+  const api = client.connections;
+  await assert.rejects(Array.fromAsync(api.list(connectionType)), /Repeated/);
+  await assert.rejects(api.browse(connectionType, connection), /page token/);
+  await assert.rejects(
+    api.create(connectionType, connection.name, {}),
+    /identity/,
+  );
+  await assert.rejects(api.get(connectionType, connection.name), /identity/);
+  await assert.rejects(client.graphs.get("graph"), /identity/);
+  await assert.rejects(
+    client.previewSnapshotPreparation("preview", {}),
+    /identity/,
+  );
+  await assert.rejects(
+    client.createSnapshotPreparation("preview", {}),
+    /identity/,
+  );
+});
+
+test("Synthetic example discovers the connection type and submits exactly the previewed intent", async (t) => {
+  const { prepare } = await import("../examples/prepare.mjs");
+  const type = {
+    apiVersion: "sources.example/v3",
+    kind: "SyntheticConnection",
+  };
+  const provider = {
+    id: "prokrust.ai/synthetic",
+    enabled: true,
+    connections: [{ type }],
+    selectors: [{ schemaVersion: "v1", defaultForNew: true }],
+  };
+  const obj = (name) => ({
+    name,
+    namespace: "lab",
+    uid: name + "-uid",
+    generation: "1",
+  });
+  const conditions = [
+    "RuntimeReady",
+    "ArtifactAccessReady",
+    "AcceptingNewScans",
+  ].map((type) => ({ type, status: "True", observedGeneration: 1 }));
+  const pair = (name) => [
+    [200, obj(name)],
+    [200, { ...obj(name), status: { observedGeneration: 1, phase: "Ready" } }],
+  ];
+  const { client, check } = await mock(t, [
+    [
+      200,
+      {
+        providers: [{ ...provider, enabled: false, connections: [] }, provider],
+      },
+    ],
+    [200, obj("fixture")],
+    [200, { ...obj("fixture"), status: { observedGeneration: 1, conditions } }],
+    ...pair("events"),
+    ...pair("reference"),
+    ...pair("event-graph"),
+    ...pair("predict-reading"),
+    [200, { namespace: "lab", name: "event-data", status: { advisory: true } }],
+    ...pair("event-data"),
+  ]);
+  const result = await prepare(client, AbortSignal.timeout(4000));
+  assert.equal(result.uid, "event-data-uid");
+  const create = check(1, "ProviderCatalogService/CreateSourceConnection");
+  assert.deepEqual(create.type, type);
+  assert.deepEqual(JSON.parse(Buffer.from(create.specJson, "base64")), {
+    seed: 42,
+    partitions: 2,
+    rowsPerPartition: 64,
+  });
+  const catalog = (n, method) => check(n, "CatalogService/" + method);
+  for (const i of [3, 5]) {
+    const { source } = catalog(i, "CreateTable").spec;
+    assert.deepEqual(source.connectionRef, { ...type, name: "fixture" });
+    assert.deepEqual(source.selector, {
+      schemaVersion: "v1",
+      config: { dataset: "events" },
+    });
+  }
+  assert.equal(catalog(7, "CreateGraph").name, "event-graph");
+  assert.equal(catalog(8, "GetGraph").name, "event-graph");
+  assert.equal(
+    catalog(9, "CreatePredictionQuery").spec.graphRef.name,
+    "event-graph",
+  );
+  const preview = catalog(11, "PreviewSnapshotPreparation");
+  assert.deepEqual(catalog(12, "CreateSnapshotPreparation"), preview);
+  assert.equal(catalog(13, "GetSnapshotPreparation").name, result.name);
+});
