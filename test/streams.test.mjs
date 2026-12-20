@@ -390,3 +390,51 @@ test("download example never writes unverified data or overwrites an existing fi
   await assert.rejects(save(), { code: "EEXIST" });
   assert.deepEqual(readFileSync(output), data);
 });
+
+test("Connect errors keep safe messages and codes without exposing echoed KSA credentials", async (t) => {
+  const sensitive = {
+    code: "permission_denied",
+    message: "denied Bearer fake-ksa",
+  };
+  const { client } = await mock(t, [
+    [403, sensitive],
+    stream([snapshot], { error: sensitive }),
+    stream([line], {
+      error: { code: "permission_denied", message: "log access denied" },
+    }),
+    stream([line], {
+      error: { code: "permission_denied", message: "denied" },
+      metadata: { "x-debug": ["fake-ksa"] },
+    }),
+    stream([line], {
+      error: {
+        code: "permission_denied",
+        details: [
+          {
+            type: "example.Detail",
+            value: Buffer.from("fake-ksa").toString("base64"),
+          },
+        ],
+      },
+    }),
+  ]);
+  const safe = (e) =>
+    e instanceof ConnectError &&
+    e.code === Code.PermissionDenied &&
+    !e.message.includes("fake-ksa") &&
+    !e.rawMessage.includes("fake-ksa") &&
+    !Array.from(e.metadata.values()).some((v) => v.includes("fake-ksa")) &&
+    e.details.length === 0 &&
+    !e.cause;
+  await assert.rejects(client.training.logTargets(resource), safe);
+  await assert.rejects(Array.fromAsync(client.training.watch(resource)), safe);
+  await assert.rejects(
+    Array.fromAsync(client.training.logs(resource, target)),
+    (e) => safe(e) && e.rawMessage === "log access denied",
+  );
+  for (let i = 0; i < 2; i++)
+    await assert.rejects(
+      Array.fromAsync(client.training.logs(resource, target)),
+      safe,
+    );
+});

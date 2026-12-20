@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
+  ConnectError,
   createClient,
   type CallOptions,
   type Interceptor,
@@ -60,6 +61,33 @@ export class RunError extends Error {
   }
 }
 
+// A proxy or server can echo request credentials in a Connect error. Discard
+// the original error (including its metadata and cause) in that case.
+function safeError(reason: unknown, token: string) {
+  const error = ConnectError.from(reason);
+  if (
+    error.rawMessage.includes(token) ||
+    Array.from(error.metadata.values()).some((v) => v.includes(token)) ||
+    error.details.some(
+      (detail) =>
+        "type" in detail &&
+        (detail.type.includes(token) ||
+          Buffer.from(detail.value).includes(token) ||
+          JSON.stringify(detail.debug ?? null).includes(token)),
+    )
+  )
+    return new ConnectError("RPC error contained a credential", error.code);
+  return error;
+}
+
+async function* checkedMessages<T>(messages: AsyncIterable<T>, token: string) {
+  try {
+    yield* messages;
+  } catch (error) {
+    throw safeError(error, token);
+  }
+}
+
 function authorization(options: Options): Interceptor {
   const { ksaTokenFile, ksaToken } = options;
   if (Boolean(ksaTokenFile) === Boolean(ksaToken))
@@ -75,7 +103,13 @@ function authorization(options: Options): Interceptor {
     }
     if (!/^[!-~]+$/.test(token)) throw new Error("Invalid KSA token");
     request.header.set("Authorization", "Bearer " + token);
-    return next(request);
+    try {
+      const response = await next(request);
+      if (!response.stream) return response;
+      return { ...response, message: checkedMessages(response.message, token) };
+    } catch (error) {
+      throw safeError(error, token);
+    }
   };
 }
 
