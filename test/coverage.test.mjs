@@ -1,3 +1,4 @@
+import specs from "./specs.json" with { type: "json" };
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Code, LicenseReportScope } from "@prokrust-ai/sdk";
@@ -13,7 +14,6 @@ const manifestDigest = "sha256:" + "a".repeat(64);
 const entry = { manifestDigest, file: { index: 2 } };
 const reportJson = '{"rows":9007199254740993}';
 const large = 9007199254740993n;
-const spec = { nested: { settings: [false, 0, "value"] } };
 const token = "opaque/+==";
 const other = { ...resource, namespace: "elsewhere" };
 
@@ -29,6 +29,7 @@ test("workspace setup creates and reads fixed names with fresh credentials", asy
     [client.ballistaCluster, "BallistaCluster"],
     [client.prokrustPolicy, "ProkrustPolicy"],
   ]) {
+    const spec = specs[kind + "Spec"];
     assert.equal((await api.create(spec)).uid, resource.uid);
     assert.deepEqual(
       check(index++, "CatalogService/Create" + kind, "ksa-" + index),
@@ -90,6 +91,7 @@ test("snapshot, build, study, endpoint, model and input routes and continuation 
       "InferenceEndpoints",
     ],
   ]) {
+    const spec = specs[kind + "Spec"];
     assert.equal((await api.create(name, spec)).uid, resource.uid);
     assert.deepEqual(check(index++, service + "/Create" + kind), {
       namespace,

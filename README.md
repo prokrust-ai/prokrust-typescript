@@ -5,11 +5,13 @@ Use TypeScript or JavaScript to inspect a workspace, submit training and batch p
 Install the stable SDK from npm.
 
 ```sh
-npm install @prokrust-ai/sdk@0.2.0
+npm install @prokrust-ai/sdk@0.3.0
 ```
 
 Use `npm install @prokrust-ai/sdk` to follow the latest stable release.
 The `next` channel tracks release candidates and can be older than stable.
+
+**Breaking change in 0.3.0.** Create, update and preview methods now require typed resource specs. Use the `connectors` constants with matching configuration objects and `readSpec` to edit a returned spec. These checks apply to JavaScript callers at runtime. See [0.2.0](https://github.com/prokrust-ai/prokrust-typescript/tree/v0.2.0) for the previous API.
 
 ## Read tables
 
@@ -40,21 +42,28 @@ connections. Choose an enabled provider and one of its registered types.
 For Synthetic, use a new name in your workspace.
 
 ```js
+import { connectors } from "@prokrust-ai/sdk";
+
 const { providers } = await client.listConnectorProviders();
 const provider = providers.find(p => p.enabled && p.id === "prokrust.ai/synthetic");
 const form = provider?.connections.find(c => c.type?.kind === "SyntheticConnection");
-if (!form?.type) throw new Error("Synthetic is unavailable");
-const type = form.type;
+const type = connectors.synthetic;
+if (!provider || form?.type?.apiVersion !== type.apiVersion) throw new Error("Synthetic is unavailable");
 const connection = await client.connections.create(type, "fixture", {
   seed: 42, partitions: 2, rowsPerPartition: 64,
 });
 console.log(connection.name, connection.uid);
 ```
 
-For other providers, use their advertised `type`, connection `schemaJson`
-and default selector. Pass a JSON object or raw UTF-8 JSON bytes for the
-connection spec and selector config. Raw bytes preserve exact large integers.
-Use the provider's supported secret references for credentials.
+The `connectors` constants select the configuration and selector types for
+`synthetic`, `s3`, `gcs`, `bigquery`, `iceberg` and `paimon`. For instance,
+`connectors.s3` selects `S3ConnectionSpec` and `S3Selector`. Use secret
+references when required. Additional providers require matching generated models.
+
+All create, update and preview methods infer the resource spec type. For
+separate variables, use `satisfies TableSpec` or an explicit type annotation.
+JavaScript callers get the same local schema checks before authentication.
+Server admission still handles cross-resource references and policy.
 
 Use `connections.get(type, name)` or iterate `connections.list(type, { pageSize: 12 })`.
 After the runtime and storage grants are ready, check capabilities before discovery.
@@ -85,7 +94,7 @@ For the full workflow, run [the Synthetic example](examples/prepare.mjs)
 **instead of** the creation snippet in a fresh workspace. Run `npm ci`,
 `npm run build` and `node examples/prepare.mjs` from this checkout. Set
 the three environment variables above. The KSA needs provider discovery,
-create and read access for the [example resources](examples/synthetic.json)
+create and read access for the [example resources](examples/prepare.mjs)
 and permission to preview preparation. The operator may need to grant
 storage access to the new connection.
 
@@ -96,18 +105,37 @@ the workspace. Check recorded identities before retrying a failed creation.
 
 ## Train and preview
 
-Prepare the TrainingRun and PredictionRun spec objects as JSON. Use an existing query and snapshot preparation. The prediction spec must refer to the training run created here. Pick unused run names.
+Use a ready query and snapshot preparation. Pick unused run names. TypeScript checks the model family, resource references and nested options.
 
-```js
-import { readFile } from "node:fs/promises";
+```ts
+import type { TrainingRunSpec, PredictionRunSpec } from "@prokrust-ai/sdk";
 
-const spec = async (file) => JSON.parse(await readFile(file, "utf8"));
-const run = await client.training.create("event-model", await spec("training.json"));
+const graphSnapshotSource = { kind: "SnapshotPreparation", name: "event-data" } as const;
+const resources = {
+  requests: { cpu: "250m", memory: "512Mi", "ephemeral-storage": "512Mi" },
+  limits: { cpu: "500m", memory: "2Gi", "ephemeral-storage": "2Gi" },
+};
+const training = {
+  queryRef: { name: "predict-reading" },
+  graphSnapshotSource, resources, seed: "42", cpuWorkers: 1, evaluationMode: "Full",
+  split: { type: "HashRatio", train: 0.7, validation: 0.15, test: 0.15 },
+  model: {
+    family: "HeteroCountTimeV2", hiddenDimension: 4, layers: 1, fanout: [2],
+    temporalStrategy: "Last", validationMetric: "Mae", dropout: 0,
+    learningRate: 0.01, batchSize: 16, maxEpochs: 2, earlyStoppingPatience: 1,
+  },
+} satisfies TrainingRunSpec;
+const run = await client.training.create("event-model", training);
 const ready = await client.training.wait(run, { timeoutMs: 1800000 });
 const report = await client.training.report(ready);
 console.log(report.evaluationMode, report.reportDigest);
 
-const scores = await client.predictions.create("event-scores", await spec("prediction.json"));
+const prediction = {
+  modelSource: { kind: "TrainingRun", name: ready.name },
+  graphSnapshotSource, resources, population: "AllEligible",
+  output: { format: "Parquet", partitionCount: 1 },
+} satisfies PredictionRunSpec;
+const scores = await client.predictions.create("event-scores", prediction);
 const finished = await client.predictions.wait(scores);
 for await (const entry of client.predictions.files(finished)) {
   const preview = await client.predictions.preview(finished, entry, { rowLimit: 5 });
@@ -187,7 +215,7 @@ run `node examples/observe.mjs logs event-scores` with the environment above.
 
 ## Workspace resources and snapshots
 
-Version `0.2.0` exposes all 121 operations implemented by Web API v0.41.0
+Version `0.3.0` exposes all 121 operations implemented by Web API v0.41.0
 against control-proto v0.6.0.
 The 18 retired RPCs that return `Unimplemented` have no client helpers.
 
@@ -323,8 +351,21 @@ Kubernetes metadata. Keep the version as an opaque string.
 
 ### Updates and cancellation
 
-Updates replace the complete spec. Start with a fresh copy and preserve all
-fields you intend to keep. Titles take a single line of up to 120 characters.
+Updates replace the complete spec. `readSpec` validates and returns a detached
+copy. Unknown fields fail validation to prevent silent data loss.
+
+```ts
+import { readSpec } from "@prokrust-ai/sdk";
+
+const current = await client.tables.get("events");
+const spec = readSpec("TableSpec", current);
+const reading = spec.columns.find(column => column.name === "reading");
+if (!reading) throw new Error("Missing reading column");
+reading.feature = true;
+await client.lifecycle.updateTable(current, spec);
+```
+
+Titles take a single line of up to 120 characters.
 An explicit empty string clears a title. The SDK never automatically retries a
 write. On a conflict, reread the object and reconcile changes before submitting
 again. If the UID changed, the original object was replaced.
@@ -399,7 +440,13 @@ Finalizers can delay removal.
 
 ## Development
 
-Use Node 24 LTS, npm, curl, jq, tar and OpenSSL. Run `npm ci`, then `scripts/check.sh` for code generation checks, TypeScript compilation, local HTTPS tests and a package dry run. Run `npm run generate` after updating [the schema pin](sdk.lock.json). The `@prokrust-ai/sdk/v1alpha1` export provides descriptors for all five control services. Eighteen legacy RPCs return unimplemented. Use the provider catalog for connections and source inspection, and the separate profile API for live table samples.
+Resource models come from the public `prokrust-crds` 0.43.0 chart and its
+locked provider releases. [scripts/extract_models.py](scripts/extract_models.py)
+verifies the chart and descriptor checksums and refreshes `scripts/models.json`
+with Helm and PyYAML 6. Run `python3 -B scripts/generate_models.py` for
+offline regeneration.
+
+Use Node 24 LTS, Python 3.10+, npm, curl, jq, tar and OpenSSL. Run `npm ci`, then `scripts/check.sh` for code generation checks, TypeScript compilation, local HTTPS tests and a package dry run. Run `npm run generate` after updating [the schema pin](sdk.lock.json). The `@prokrust-ai/sdk/v1alpha1` export provides descriptors for all five control services. Eighteen legacy RPCs return unimplemented. Use the provider catalog for connections and source inspection, and the separate profile API for live table samples.
 
 ## Release channels
 

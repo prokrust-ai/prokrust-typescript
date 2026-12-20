@@ -1,3 +1,4 @@
+import specs from "./specs.json" with { type: "json" };
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { CancellationDisposition, Code, ConnectError } from "@prokrust-ai/sdk";
@@ -80,12 +81,9 @@ test("six updates and seven cancellations use the current version and a fresh KS
     ]),
     { ksaToken: () => "rotated-" + ++token },
   );
-  const spec = {
-    keep: { nullable: null, labels: ["a", "b"], integer: 9007199254740991 },
-    change: 5,
-  };
   for (const [i, [service, method]] of methods.entries()) {
     const update = method.startsWith("Update");
+    const spec = specs[method.slice(6) + "Spec"];
     const call = client.lifecycle[method[0].toLowerCase() + method.slice(1)];
     const result = await call(
       { ...owner, spec: { old: true }, labels: { skip: "it" } },
@@ -395,7 +393,7 @@ test("rejects mismatched responses, absent acknowledgements and unknown build di
     [200, { resource: replaced, disposition: 1 }],
   ]);
   const api = client.lifecycle;
-  await assert.rejects(api.updateTable(owner, {}), /identity/);
+  await assert.rejects(api.updateTable(owner, specs.TableSpec), /identity/);
   await assert.rejects(api.cancelTrainingRun(owner), /identity/);
   await assert.rejects(api.reviewDeletion("Table", owner), /identity/);
   await assert.rejects(api.deleteTable(owner), /identity/);
@@ -466,7 +464,7 @@ test("conflicts and timeouts never trigger an automatic resubmit or a refresh", 
     [409, { code: "aborted", message: "stale" }],
     null,
   ]);
-  await assert.rejects(client.lifecycle.updateTable(owner, { field: "x" }), {
+  await assert.rejects(client.lifecycle.updateTable(owner, specs.TableSpec), {
     code: Code.Aborted,
   });
   await assert.rejects(

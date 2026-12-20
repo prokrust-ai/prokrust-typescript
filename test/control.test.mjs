@@ -1,3 +1,6 @@
+import { connectors } from "@prokrust-ai/sdk";
+import configs from "./connectors.json" with { type: "json" };
+import specs from "./specs.json" with { type: "json" };
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -108,10 +111,7 @@ test("training and prediction use the same run identity and current status", asy
     ],
     { ksaToken: async () => "short-" + ++seq },
   );
-  const spec = {
-    seed: "42",
-    future: { nested: [null, false, Number.MAX_SAFE_INTEGER] },
-  };
+  const spec = specs.TrainingRunSpec;
   const train = await client.training.create(run.name, spec);
   assert.deepEqual(
     check(0, "TrainingService/CreateTrainingRun", "short-1").spec,
@@ -128,10 +128,8 @@ test("training and prediction use the same run identity and current status", asy
     check(3, "TrainingService/GetTrainingRunReport", "short-4").uid,
     run.uid,
   );
-  const job = await client.predictions.create(scores.name, {
-    population: "AllEligible",
-  });
-  check(4, "PredictionService/CreatePredictionRun", "short-5");
+  const job = await client.predictions.create(scores.name, specs.PredictionRunSpec);
+  assert.deepEqual(check(4,"PredictionService/CreatePredictionRun","short-5").spec, specs.PredictionRunSpec);
   const ready = await client.predictions.wait(job, { timeoutMs: 3000 });
   check(5, "PredictionService/GetPredictionRun", "short-6");
   const files = await Array.fromAsync(
@@ -180,7 +178,7 @@ test("authorization errors preserve codes and never trigger login or replay", as
   }
   await assert.rejects(client.tables.get("events"));
   await assert.rejects(
-    client.training.create(run.name, {}, { timeoutMs: 150 }),
+    client.training.create(run.name, specs.TrainingRunSpec, { timeoutMs: 150 }),
     (e) => e instanceof ConnectError && e.code === Code.DeadlineExceeded,
   );
   check(3, "TrainingService/CreateTrainingRun");
@@ -270,9 +268,9 @@ test("creation verifies the response UID, namespace and name", async (t) => {
     [200, { ...scores, namespace: "other" }],
     [200, { ...scores, name: "wrong" }],
   ]);
-  await assert.rejects(client.training.create(run.name, {}), RunError);
-  await assert.rejects(client.predictions.create(scores.name, {}), RunError);
-  await assert.rejects(client.predictions.create(scores.name, {}), RunError);
+  await assert.rejects(client.training.create(run.name, specs.TrainingRunSpec), RunError);
+  await assert.rejects(client.predictions.create(scores.name, specs.PredictionRunSpec), RunError);
+  await assert.rejects(client.predictions.create(scores.name, specs.PredictionRunSpec), RunError);
 });
 
 test("row cursors preserve uint64 offsets and must advance", async (t) => {
@@ -311,16 +309,13 @@ test("token callback failures do not expose the underlying exception", async (t)
   );
 });
 
-const connectionType = {
-  apiVersion: "sources.example/v2",
-  kind: "ExternalConnection",
-};
+const connectionType = connectors.synthetic;
 const connection = { namespace: "lab", name: "external", uid: "source-uid" };
 const base64 = (data) => Buffer.from(data).toString("base64");
 
-test("source connections keep JSON bytes and opaque cursors with fresh KSA credentials", async (t) => {
+test("typed connections and selectors preserve opaque cursors with fresh KSA credentials", async (t) => {
   let seq = 0;
-  const raw = Buffer.from('{"seed":18446744073709551615,"label":"日"}');
+  const raw = JSON.stringify(configs.SyntheticSelector);
   const next = { ...connection, name: "other", uid: "source-2" };
   const { client, check } = await mock(
     t,
@@ -340,7 +335,7 @@ test("source connections keep JSON bytes and opaque cursors with fresh KSA crede
                   displayName: "Events",
                   selectable: true,
                   canBrowseChildren: false,
-                  selector: { schemaVersion: "v3", canonicalJson: base64(raw) },
+                  selector: { schemaVersion: "v1", canonicalJson: base64(raw) },
                 },
               ],
               nextPageToken: "/wA=",
@@ -361,7 +356,7 @@ test("source connections keep JSON bytes and opaque cursors with fresh KSA crede
     { ksaToken: () => "token-" + ++seq },
   );
   const api = client.connections;
-  const created = await api.create(connectionType, connection.name, raw);
+  const created = await api.create(connectionType, connection.name, configs.SyntheticConnectionSpec);
   const current = await api.get(connectionType, created.name);
   assert.equal(created.uid, current.uid);
   assert.deepEqual(
@@ -370,7 +365,7 @@ test("source connections keep JSON bytes and opaque cursors with fresh KSA crede
     ),
     [connection.uid, next.uid],
   );
-  const source = { schemaVersion: "v3", config: { dataset: "events" } };
+  const source = { schemaVersion: "v1", config: { dataset: "events" } };
   const probe = await api.probe(connectionType, current);
   assert.equal(new TextDecoder().decode(probe.responseJson), '{"usable":true}');
   const first = await api.browse(connectionType, current, {
@@ -401,7 +396,7 @@ test("source connections keep JSON bytes and opaque cursors with fresh KSA crede
   assert.deepEqual(rpc(0, "CreateSourceConnection"), {
     ...ref,
     namespace: "lab",
-    specJson: base64(raw),
+    specJson: base64(JSON.stringify(configs.SyntheticConnectionSpec)),
   });
   assert.deepEqual(rpc(1, "GetSourceConnection"), { ...ref, namespace: "lab" });
   assert.deepEqual(rpc(2, "ListSourceConnections"), {
@@ -417,7 +412,7 @@ test("source connections keep JSON bytes and opaque cursors with fresh KSA crede
     connection: id,
     pageSize: 77,
     parent: {
-      schemaVersion: "v3",
+      schemaVersion: "v1",
       configJson: base64(JSON.stringify(source.config)),
     },
   };
@@ -429,7 +424,7 @@ test("source connections keep JSON bytes and opaque cursors with fresh KSA crede
   assert.deepEqual(rpc(7, "InspectConnectorSource"), {
     namespace: "lab",
     connection: id,
-    selector: { schemaVersion: "v3", configJson: base64(raw) },
+    selector: { schemaVersion: "v1", configJson: base64(raw) },
   });
 });
 
@@ -486,7 +481,7 @@ test("connection inputs fail before sending malformed JSON, selectors or referen
   await assert.rejects(client.createSnapshotPreparation("", {}), /name/);
   await assert.rejects(
     api.create(connectionType, "large", { v: "x".repeat(256 * 1024) }),
-    RangeError,
+    TypeError,
   );
   await assert.rejects(
     api.browse(connectionType, connection, {
@@ -499,7 +494,7 @@ test("connection inputs fail before sending malformed JSON, selectors or referen
       schemaVersion: "v1",
       config: { v: "x".repeat(65536) },
     }),
-    RangeError,
+    TypeError,
   );
 });
 
@@ -518,17 +513,17 @@ test("rejects a repeated connection cursor, malformed browse response and mismat
   await assert.rejects(Array.fromAsync(api.list(connectionType)), /Repeated/);
   await assert.rejects(api.browse(connectionType, connection), /page token/);
   await assert.rejects(
-    api.create(connectionType, connection.name, {}),
+    api.create(connectionType, connection.name, configs.SyntheticConnectionSpec),
     /identity/,
   );
   await assert.rejects(api.get(connectionType, connection.name), /identity/);
   await assert.rejects(client.graphs.get("graph"), /identity/);
   await assert.rejects(
-    client.previewSnapshotPreparation("preview", {}),
+    client.previewSnapshotPreparation("preview", specs.SnapshotPreparationSpec),
     /identity/,
   );
   await assert.rejects(
-    client.createSnapshotPreparation("preview", {}),
+    client.createSnapshotPreparation("preview", specs.SnapshotPreparationSpec),
     /identity/,
   );
 });
@@ -536,7 +531,7 @@ test("rejects a repeated connection cursor, malformed browse response and mismat
 test("Synthetic example discovers the connection type and submits exactly the previewed intent", async (t) => {
   const { prepare } = await import("../examples/prepare.mjs");
   const type = {
-    apiVersion: "sources.example/v3",
+    apiVersion: "sources.prokrust.ai/v1beta1",
     kind: "SyntheticConnection",
   };
   const provider = {
