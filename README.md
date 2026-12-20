@@ -5,13 +5,13 @@ Use TypeScript or JavaScript to inspect a workspace, submit training and batch p
 Install the stable SDK from npm.
 
 ```sh
-npm install @prokrust-ai/sdk@0.2.0
+npm install @prokrust-ai/sdk@0.3.0
 ```
 
 Use `npm install @prokrust-ai/sdk` to follow the latest stable release.
 The `next` channel tracks release candidates and can be older than stable.
 
-The typed authoring API below is on `main` and breaks compatibility with [0.2.0](https://github.com/prokrust-ai/prokrust-typescript/tree/v0.2.0). Use the checkout instructions above until the next release.
+**Breaking change in 0.3.0.** Create, update and preview methods now require typed resource specs. Use the `connectors` constants with matching configuration objects and `readSpec` to edit a returned spec. These checks apply to JavaScript callers at runtime. See [0.2.0](https://github.com/prokrust-ai/prokrust-typescript/tree/v0.2.0) for the previous API.
 
 ## Read tables
 
@@ -215,7 +215,7 @@ run `node examples/observe.mjs logs event-scores` with the environment above.
 
 ## Workspace resources and snapshots
 
-Version `0.2.0` exposes all 121 operations implemented by Web API v0.41.0
+Version `0.3.0` exposes all 121 operations implemented by Web API v0.41.0
 against control-proto v0.6.0.
 The 18 retired RPCs that return `Unimplemented` have no client helpers.
 
